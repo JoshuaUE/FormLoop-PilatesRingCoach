@@ -20,9 +20,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($username === '' || $code === '' || $password === '' || $confirmation === '') {
         $errors[] = 'All fields are required.';
     }
-    if ($password !== '' && strlen($password) < 8) {
-        $errors[] = 'Password must be at least 8 characters.';
-    }
+    array_push($errors, ...password_errors($password));
     if ($password !== $confirmation) {
         $errors[] = 'Passwords do not match.';
     }
@@ -95,10 +93,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <input id="code" name="code" type="text" minlength="8" maxlength="8" autocomplete="one-time-code" required>
 
         <label for="password">New password</label>
-        <input id="password" name="password" type="password" minlength="8" autocomplete="new-password" required>
+        <input id="password" name="password" type="password" minlength="8" maxlength="72" autocomplete="new-password" required>
 
         <label for="confirm_password">Confirm new password</label>
-        <input id="confirm_password" name="confirm_password" type="password" minlength="8" autocomplete="new-password" required>
+        <input id="confirm_password" name="confirm_password" type="password" minlength="8" maxlength="72" autocomplete="new-password" required>
 
         <button type="submit">Reset password</button>
     </form>

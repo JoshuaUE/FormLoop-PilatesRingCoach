@@ -22,9 +22,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($username !== '' && !preg_match('/^[A-Za-z0-9_]{3,50}$/', $username)) {
         $errors[] = 'Username must be 3-50 characters and contain only letters, numbers, and underscores.';
     }
-    if ($password !== '' && strlen($password) < 8) {
-        $errors[] = 'Password must be at least 8 characters.';
-    }
+    array_push($errors, ...password_errors($password));
     if ($password !== $confirmation) {
         $errors[] = 'Passwords do not match.';
     }
@@ -78,10 +76,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <input id="username" name="username" type="text" value="<?= e($username) ?>" minlength="3" maxlength="50" pattern="[A-Za-z0-9_]+" autocomplete="username" required>
 
         <label for="password">Password</label>
-        <input id="password" name="password" type="password" minlength="8" autocomplete="new-password" required>
+        <input id="password" name="password" type="password" minlength="8" maxlength="72" autocomplete="new-password" required>
 
         <label for="confirm_password">Confirm password</label>
-        <input id="confirm_password" name="confirm_password" type="password" minlength="8" autocomplete="new-password" required>
+        <input id="confirm_password" name="confirm_password" type="password" minlength="8" maxlength="72" autocomplete="new-password" required>
 
         <button type="submit">Register</button>
     </form>
