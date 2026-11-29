@@ -50,6 +50,7 @@ struct Sample {
   uint8_t force;
   float pitch;
   float roll;
+  bool imuValid;
 };
 
 struct Rep {
@@ -58,6 +59,7 @@ struct Rep {
   uint32_t duration;
   uint8_t peak;
   uint8_t tilt;
+  bool imuValid;
 };
 
 const int MAX_SAMPLES = 60;   // 6 s of readings if the network stalls; older ones are dropped
@@ -80,6 +82,11 @@ float gyroBiasX = 0, gyroBiasY = 0;
 float pitch = 0, roll = 0;
 float smoothedRaw = 0;
 bool imuOk = false;
+bool imuValid = false;
+bool repImuValid = false;
+
+uint32_t lastImuRetry = 0;
+const uint32_t IMU_RETRY_MS = 5000;
 
 bool inRep = false;
 uint32_t repStart = 0, repCounter = 0;
@@ -151,15 +158,49 @@ bool setupImu() {
 
 void updateOrientation(float dt) {
   int16_t ax, ay, az, gx, gy;
-  if (!imuOk || !mpuRead(ax, ay, az, gx, gy)) return;
 
-  float accelPitch = atan2f(-ax, sqrtf((float)ay * ay + (float)az * az)) * RAD_TO_DEG;
-  float accelRoll = atan2f(ay, az) * RAD_TO_DEG;
-  float rateX = (gx - gyroBiasX) / GYRO_LSB_PER_DPS;  // roll rate
-  float rateY = (gy - gyroBiasY) / GYRO_LSB_PER_DPS;  // pitch rate
+  if (!imuOk || !mpuRead(ax, ay, az, gx, gy)) {
+    imuValid = false;
+    imuOk = false;
 
-  roll = FILTER_ALPHA * (roll + rateX * dt) + (1 - FILTER_ALPHA) * accelRoll;
-  pitch = FILTER_ALPHA * (pitch + rateY * dt) + (1 - FILTER_ALPHA) * accelPitch;
+    if (!inRep &&
+        millis() - lastImuRetry >= IMU_RETRY_MS) {
+
+      lastImuRetry = millis();
+      imuOk = setupImu();
+
+      if (imuOk) {
+        Serial.println("MPU-6050 reconnected.");
+      } else {
+        Serial.println("MPU-6050 unavailable.");
+      }
+    }
+
+    return;
+  }
+
+  imuValid = true;
+
+  dt = constrain(dt, 0.0f, 0.05f);
+
+  float accelPitch =
+      atan2f(-ax, sqrtf((float)ay * ay +
+                       (float)az * az)) * RAD_TO_DEG;
+
+  float accelRoll =
+      atan2f(ay, az) * RAD_TO_DEG;
+
+  float rateX =
+      (gx - gyroBiasX) / GYRO_LSB_PER_DPS;
+
+  float rateY =
+      (gy - gyroBiasY) / GYRO_LSB_PER_DPS;
+
+  roll = FILTER_ALPHA * (roll + rateX * dt)
+       + (1 - FILTER_ALPHA) * accelRoll;
+
+  pitch = FILTER_ALPHA * (pitch + rateY * dt)
+        + (1 - FILTER_ALPHA) * accelPitch;
 }
 
 // ================= force sensor =================
@@ -187,18 +228,31 @@ void updateMotor() {
 
 // ================= reps =================
 
-void updateRep(uint32_t now, uint8_t force, uint8_t tilt) {
+void updateRep(uint32_t now, uint8_t force,
+               uint8_t tilt) {
+
   if (!inRep && force >= REP_START_PCT) {
     inRep = true;
     repStart = now;
     repPeak = force;
-    repTilt = tilt;
+    repTilt = imuValid ? tilt : 0;
     repBuzzed = false;
+    repImuValid = imuValid;
   }
+
   if (!inRep) return;
 
-  if (force > repPeak) repPeak = force;
-  if (tilt > repTilt) repTilt = tilt;
+  if (force > repPeak) {
+    repPeak = force;
+  }
+
+  if (imuValid) {
+    if (tilt > repTilt) {
+      repTilt = tilt;
+    }
+  } else {
+    repImuValid = false;
+  }
 
   if (!repBuzzed && force >= targetForce) {
     buzz(BUZZ_TARGET_MS);
@@ -207,15 +261,35 @@ void updateRep(uint32_t now, uint8_t force, uint8_t tilt) {
 
   if (force < REP_END_PCT) {
     inRep = false;
+
     uint32_t duration = now - repStart;
+
     if (duration < REP_MIN_MS) return;
 
     xSemaphoreTake(bufferLock, portMAX_DELAY);
+
     if (repCount < MAX_REPS) {
-      repQueue[repCount++] = {++repCounter, repStart, duration, repPeak, repTilt};
+      repQueue[repCount++] = {
+        ++repCounter,
+        repStart,
+        duration,
+        repPeak,
+        repTilt,
+        repImuValid
+      };
+    } else {
+      Serial.println("Warning: Rep queue is full.");
     }
+
     xSemaphoreGive(bufferLock);
-    Serial.printf("Rep %lu: peak %u%%, %lu ms, tilt %u°\n", (unsigned long)repCounter, repPeak, (unsigned long)duration, repTilt);
+
+    Serial.printf(
+      "Rep %lu: peak %u%%, duration %lu ms, IMU %s\n",
+      (unsigned long)repCounter,
+      repPeak,
+      (unsigned long)duration,
+      repImuValid ? "VALID" : "INVALID"
+    );
   }
 }
 
@@ -279,11 +353,24 @@ void networkTask(void *) {
     }
     body += "],\"reps\":[";
     for (int i = 0; i < nReps; i++) {
-      char item[128];
-      snprintf(item, sizeof(item), "%s{\"id\":\"%s-%lu\",\"t\":%lu,\"dur\":%lu,\"peak\":%u,\"tilt\":%u}",
-               i ? "," : "", bootId, (unsigned long)reps[i].id, (unsigned long)reps[i].t,
-               (unsigned long)reps[i].duration, reps[i].peak, reps[i].tilt);
-      body += item;
+      char item[160];
+
+snprintf(
+  item, sizeof(item),
+  "%s{\"id\":\"%s-%lu\",\"t\":%lu,"
+  "\"dur\":%lu,\"peak\":%u,\"tilt\":%u,"
+  "\"imu_valid\":%s}",
+  i ? "," : "",
+  bootId,
+  (unsigned long)reps[i].id,
+  (unsigned long)reps[i].t,
+  (unsigned long)reps[i].duration,
+  reps[i].peak,
+  reps[i].tilt,
+  reps[i].imuValid ? "true" : "false"
+);
+
+body += item;
     }
     body += "]}";
 
@@ -373,7 +460,14 @@ void loop() {
       memmove(sampleBuffer, sampleBuffer + 1, sizeof(Sample) * (MAX_SAMPLES - 1));
       sampleCount--;
     }
-    sampleBuffer[sampleCount++] = {now, raw, force, pitch, roll};
+    sampleBuffer[sampleCount++] = {
+  now,
+  raw,
+  force,
+  imuValid ? pitch : 0.0f,
+  imuValid ? roll : 0.0f,
+  imuValid
+};
     xSemaphoreGive(bufferLock);
   }
 
