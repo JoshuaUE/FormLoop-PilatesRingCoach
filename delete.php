@@ -1,65 +1,79 @@
 <?php
-declare(strict_types=1);
+// Process delete operation after confirmation
+if (isset($_POST["id"]) && !empty($_POST["id"])) {
+    // Include config file
+    require_once "config.php";
 
-require_once __DIR__ . '/includes/app.php';
+    // Prepare a delete statement
+    $sql = "DELETE FROM employees WHERE id = ?";
 
-$isPost = $_SERVER['REQUEST_METHOD'] === 'POST';
-$id = request_id($isPost ? $_POST : $_GET);
-if ($id === null) {
-    not_found();
-}
+    if ($stmt = $mysqli->prepare($sql)) {
+        // Bind variables to the prepared statement as parameters
+        $stmt->bind_param("i", $param_id);
 
-try {
-    $employee = find_employee($mysqli, $id);
-} catch (mysqli_sql_exception $exception) {
-    error_log('Employee delete lookup error: ' . $exception->getMessage());
-    $employee = null;
-}
+        // Set parameters
+        $param_id = trim($_POST["id"]);
 
-if ($employee === null) {
-    not_found();
-}
-
-$formError = null;
-
-if ($isPost) {
-    if (!verify_csrf_token($_POST['csrf_token'] ?? null)) {
-        $formError = 'Your session token is invalid. Please try again.';
-    } else {
-        try {
-            $statement = $mysqli->prepare('DELETE FROM employees WHERE id = ?');
-            $statement->bind_param('i', $id);
-            $statement->execute();
-            $statement->close();
-
-            set_flash('success', $employee['name'] . ' was deleted.');
-            redirect('index.php');
-        } catch (mysqli_sql_exception $exception) {
-            error_log('Employee delete error: ' . $exception->getMessage());
-            $formError = 'The employee could not be deleted. Please try again.';
+        // Attempt to execute the prepared statement
+        if ($stmt->execute()) {
+            // Records deleted successfully. Redirect to landing page
+            header("location: index.php");
+            exit();
+        } else {
+            echo "Oops! Something went wrong. Please try again later.";
         }
     }
+
+    // Close statement
+    $stmt->close();
+
+    // Close connection
+    $mysqli->close();
+} else {
+    // Check existence of id parameter
+    if (empty(trim($_GET["id"]))) {
+        // URL doesn't contain id parameter. Redirect to error page
+        header("location: error.php");
+        exit();
+    }
 }
-
-page_header('Delete ' . $employee['name'], 'app-card form-card');
 ?>
-    <h1>Delete employee</h1>
 
-    <?php if ($formError !== null): ?>
-        <div class="message error" role="alert"><?= e($formError) ?></div>
-    <?php endif; ?>
+<!DOCTYPE html>
+<html lang="en">
 
-    <div class="message error">
-        Delete <strong><?= e($employee['name']) ?></strong>? This removes the record permanently.
-    </div>
+<head>
+    <meta charset="UTF-8">
+    <title>Delete Record</title>
+    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css">
+    <style>
+        .wrapper {
+            width: 600px;
+            margin: 0 auto;
+        }
+    </style>
+</head>
 
-    <form method="post" action="delete.php">
-        <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-        <input type="hidden" name="id" value="<?= $id ?>">
-        <div class="button-row">
-            <button type="submit" class="danger">Delete employee</button>
-            <a class="button-link quiet" href="index.php">Keep employee</a>
+<body>
+    <div class="wrapper">
+        <div class="container-fluid">
+            <div class="row">
+                <div class="col-md-12">
+                    <h2 class="mt-5 mb-3">Delete Record</h2>
+                    <form action="<?php echo htmlspecialchars($_SERVER["PHP_SELF"]); ?>" method="post">
+                        <div class="alert alert-danger">
+                            <input type="hidden" name="id" value="<?php echo trim($_GET["id"]); ?>" />
+                            <p>Are you sure you want to delete this employee record?</p>
+                            <p>
+                                <input type="submit" value="Yes" class="btn btn-danger">
+                                <a href="index.php" class="btn btn-secondary ml-2">No</a>
+                            </p>
+                        </div>
+                    </form>
+                </div>
+            </div>
         </div>
-    </form>
-<?php
-page_footer();
+    </div>
+</body>
+
+</html>

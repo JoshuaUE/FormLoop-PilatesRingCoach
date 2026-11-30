@@ -8,6 +8,3 @@
 # Local/editor files
 .DS_Store
 .vscode/
-
-# Ring firmware secrets (Wi-Fi password, device key)
-/firmware/formloop_ring/config.h
