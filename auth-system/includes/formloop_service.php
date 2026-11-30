@@ -193,7 +193,7 @@ function fl_validate_calibration(array $input): array
     if ($fsrRest < 0 || $fsrRest > 4095 || $fsrComfort < 0 || $fsrComfort > 4095) {
         $errors['fsr'] = 'FSR counts must be within 0–4095.';
     } elseif (($fsrComfort - $fsrRest) < 120) {
-        $errors['fsr'] = 'Squeeze span is too small (need at least +120 counts above rest). Press firmer during Step 2.';
+        $errors['fsr'] = 'No touch detected in Step 2. Keep your hand on the touch sensor while capturing, and make sure it reads 0 at rest in Step 1.';
     }
     if ($tofRelaxed < 30 || $tofRelaxed > 1200 || $tofCompressed < 30 || $tofCompressed > 1200) {
         $errors['tof'] = 'Ultrasonic distances must be within 30–1200 mm.';
@@ -219,26 +219,40 @@ function fl_validate_calibration(array $input): array
 }
 
 /**
+ * One definition of a session that "counts" toward stats, used by every widget:
+ * finished or stopped with at least one rep. Reboots and faults never count.
+ */
+const FL_COUNTED_SQL = "(status IN ('completed','stopped') AND completed_reps > 0)";
+/** A full set: every planned rep done. */
+const FL_FULL_SET_SQL = "(status = 'completed' AND planned_reps > 0 AND completed_reps >= planned_reps)";
+
+/** First day (Monday) of the 12-week activity window, in Manila time. */
+function fl_window_start(): DateTimeImmutable
+{
+    $today = new DateTimeImmutable('today', new DateTimeZone('Asia/Manila'));
+    return $today->modify('monday this week')->modify('-11 weeks');
+}
+
+/**
  * Compute connection freshness badge without relying on color alone.
  */
 function fl_device_freshness(?array $device): array
 {
     if ($device === null || empty($device['last_seen_at'])) {
-        return ['status' => 'offline', 'label' => 'Not paired / waiting', 'age_s' => null];
+        return ['status' => 'offline', 'label' => 'Ring not connected yet', 'age_s' => null];
     }
 
     $age = isset($device['seen_age_seconds']) ? (int) $device['seen_age_seconds'] : 9999;
     if ($age <= 12) {
-        $ago = $age <= 1 ? 'just now' : $age . 's ago';
-        return ['status' => 'online', 'label' => 'Wi-Fi Online · ' . $ago, 'age_s' => $age];
+        return ['status' => 'online', 'label' => 'Ring online', 'age_s' => $age];
     }
     if ($age <= 60) {
-        return ['status' => 'stale', 'label' => 'Stale · ' . $age . 's ago', 'age_s' => $age];
+        return ['status' => 'stale', 'label' => 'Ring quiet for ' . $age . 's', 'age_s' => $age];
     }
 
     $mins = (int) floor($age / 60);
     $agoText = $mins < 60 ? $mins . 'm ago' : floor($mins / 60) . 'h ago';
-    return ['status' => 'offline', 'label' => 'Offline · ' . $agoText, 'age_s' => $age];
+    return ['status' => 'offline', 'label' => 'Ring offline, last seen ' . $agoText, 'age_s' => $age];
 }
 
 /**
@@ -367,34 +381,38 @@ function fl_fetch_dashboard_state(PDO $pdo, int $userId, array $filters = []): a
         $latestCommand = $cmdStmt->fetch() ?: null;
     }
 
-    // Overview KPIs + 84-day heatmap (optionally filtered by participant)
+    // Overview KPIs + heatmap. Every widget uses the same definition of a
+    // counted session (FL_COUNTED_SQL) and the same Manila 12-week window.
     $pidFilterSql = '';
-    $kpiParams = [$userId];
+    $pidParams = [];
     if ($activeParticipant !== null && !empty($filters['filter_by_participant'])) {
         $pidFilterSql = ' AND participant_id = ?';
-        $kpiParams[] = (int) $activeParticipant['id'];
+        $pidParams[] = (int) $activeParticipant['id'];
     }
+    $windowStart = fl_window_start()->format('Y-m-d 00:00:00');
+    $counted = FL_COUNTED_SQL;
+    $fullSet = FL_FULL_SET_SQL;
 
     $kpiStmt = $pdo->prepare(
         "SELECT
-            SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_sessions,
-            COUNT(DISTINCT CASE WHEN status IN ('completed', 'stopped') THEN DATE(started_at) END) AS active_days,
-            COALESCE(SUM(valid_hold_ms), 0) AS total_valid_ms,
-            COALESCE(SUM(completed_reps), 0) AS total_reps
+            SUM(CASE WHEN {$counted} THEN 1 ELSE 0 END) AS sessions,
+            SUM(CASE WHEN {$fullSet} THEN 1 ELSE 0 END) AS full_sets,
+            COUNT(DISTINCT CASE WHEN {$counted} AND started_at >= ? THEN DATE(started_at) END) AS active_days,
+            COALESCE(SUM(CASE WHEN {$counted} THEN valid_hold_ms ELSE 0 END), 0) AS total_valid_ms,
+            COALESCE(SUM(CASE WHEN {$counted} THEN completed_reps ELSE 0 END), 0) AS total_reps
          FROM sessions
          WHERE user_id = ?{$pidFilterSql}"
     );
-    $kpiStmt->execute($kpiParams);
+    $kpiStmt->execute(array_merge([$windowStart, $userId], $pidParams));
     $kpiRow = $kpiStmt->fetch() ?: [];
 
-    // Daily counts for last 84 days
     $heatStmt = $pdo->prepare(
         "SELECT DATE(started_at) AS day_date, COUNT(*) AS session_count, COALESCE(SUM(completed_reps), 0) AS reps_count
          FROM sessions
-         WHERE user_id = ? AND started_at >= DATE_SUB(CURDATE(), INTERVAL 84 DAY){$pidFilterSql}
+         WHERE user_id = ? AND started_at >= ? AND {$counted}{$pidFilterSql}
          GROUP BY DATE(started_at)"
     );
-    $heatStmt->execute($kpiParams);
+    $heatStmt->execute(array_merge([$userId, $windowStart], $pidParams));
     $heatmap = [];
     foreach ($heatStmt->fetchAll() as $row) {
         $heatmap[(string) $row['day_date']] = [
@@ -403,18 +421,26 @@ function fl_fetch_dashboard_state(PDO $pdo, int $userId, array $filters = []): a
         ];
     }
 
-    // Recent sessions list
+    // History lists every status (interrupted ones are labelled in the UI)
     $sStmt = $pdo->prepare(
         "SELECT id, client_uuid, participant_id, participant_name_snapshot, routine_id,
                 routine_name_snapshot, routine_version_snapshot, status, planned_reps,
-                completed_reps, valid_hold_ms, elapsed_wall_ms, started_at, ended_at
+                completed_reps, valid_hold_ms, elapsed_wall_ms, started_at, ended_at,
+                ({$counted}) AS is_counted
          FROM sessions
          WHERE user_id = ?{$pidFilterSql}
          ORDER BY started_at DESC, id DESC
          LIMIT 30"
     );
-    $sStmt->execute($kpiParams);
+    $sStmt->execute(array_merge([$userId], $pidParams));
     $sessions = $sStmt->fetchAll();
+    $latestCounted = null;
+    foreach ($sessions as $row) {
+        if ((int) $row['is_counted'] === 1) {
+            $latestCounted = $row;
+            break;
+        }
+    }
 
     return [
         'participants' => $participants,
@@ -426,13 +452,15 @@ function fl_fetch_dashboard_state(PDO $pdo, int $userId, array $filters = []): a
         'active_calibration' => $activeCalibration,
         'latest_command' => $latestCommand,
         'kpis' => [
-            'completed_sessions' => (int) ($kpiRow['completed_sessions'] ?? 0),
+            'sessions' => (int) ($kpiRow['sessions'] ?? 0),
+            'full_sets' => (int) ($kpiRow['full_sets'] ?? 0),
             'active_days' => (int) ($kpiRow['active_days'] ?? 0),
             'valid_hold_minutes' => (int) round(((int) ($kpiRow['total_valid_ms'] ?? 0)) / 60000),
             'completed_reps' => (int) ($kpiRow['total_reps'] ?? 0),
         ],
         'heatmap' => $heatmap,
         'sessions' => $sessions,
+        'latest_counted_session' => $latestCounted,
     ];
 }
 

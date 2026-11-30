@@ -5,12 +5,12 @@ $content = [
     'routines' => [
         'icon' => 'routines',
         'title' => 'Your routine library',
-        'lede' => 'Bring squeeze, orientation, timing, and recovery together.',
+        'lede' => 'Bring touch, compression, orientation, timing, and recovery together.',
         'empty_title' => 'No routines yet',
-        'empty_text' => 'A routine will hold your squeeze range, tilt tolerance, hold time, recovery, and repetition count.',
+        'empty_text' => 'A routine will hold your compression range, tilt tolerance, hold time, recovery, and repetition count.',
         'cta' => ['Prepare a workout', 'workout', 'play'],
         'tabs' => [
-            ['Squeeze & compression', 'target', 'Set calibrated lower and upper target ranges so every hold starts from the same place.'],
+            ['Touch & compression', 'target', 'Hold the touch sensor and keep compression inside its calibrated range so every hold starts from the same place.'],
             ['Orientation', 'calibration', 'Define the permitted deviation from the starting ring angle.'],
             ['Timing & repetitions', 'clock', 'Choose accumulated valid hold time, recovery time, and repetition count.'],
         ],
@@ -33,16 +33,16 @@ $content = [
     'workout' => [
         'icon' => 'workout',
         'title' => 'Prepare your workout',
-        'lede' => 'Settings → acknowledgement → guided practice → review.',
+        'lede' => 'Choose your settings, confirm the ring is ready, then practice and review.',
         'empty_title' => 'Before your first hold',
         'empty_text' => 'Choose a participant, saved routine, and calibration profile. The ring acknowledges the settings before practice begins.',
         'cta' => ['Review routines', 'routines', 'routines'],
         'tabs' => [
-            ['1 · Choose your settings', 'list', 'Participant, routine version, and the matching calibration profile.'],
-            ['2 · Confirm your ring', 'device', 'Check connection, sensor readiness, and settings acknowledgement.'],
-            ['3 · Begin your practice', 'play', 'The ring counts valid time and gives correction cues locally.'],
+            ['1. Choose your settings', 'list', 'Participant, routine version, and the matching calibration profile.'],
+            ['2. Confirm your ring', 'device', 'Check connection, sensor readiness, and settings acknowledgement.'],
+            ['3. Begin your practice', 'play', 'The ring counts valid time and gives correction cues locally.'],
         ],
-        'note' => 'Hold time only accumulates while squeeze, compression, and orientation are all in range.',
+        'note' => 'Hold time only accumulates while you are touching the sensor and compression and orientation are all in range.',
     ],
     'sessions' => [
         'icon' => 'sessions',
@@ -53,7 +53,7 @@ $content = [
         'cta' => ['Prepare a workout', 'workout', 'play'],
         'tabs' => [
             ['Completion', 'check', 'Compare completed repetitions with the planned routine.'],
-            ['Correction breakdown', 'alert', 'Review tilt, squeeze, and compression interruptions. Causes can overlap.'],
+            ['Correction breakdown', 'alert', 'Review tilt, touch, and compression interruptions. Causes can overlap.'],
             ['Repetition timeline', 'clock', 'See holds, corrections, recovery, and sensor faults in order.'],
         ],
         'note' => 'Compare sessions with equivalent routine and calibration settings.',
@@ -66,7 +66,7 @@ $content = [
         'empty_text' => 'Record a starting point before practice. Recalibrate when the participant or ring mounting changes.',
         'cta' => ['View routines', 'routines', 'routines'],
         'tabs' => [
-            ['Squeeze baseline', 'target', 'Record unloaded and comfortable contact levels. These are not force measurements in newtons.'],
+            ['Touch check', 'target', 'Confirm the touch sensor reads off at rest and on when touched.'],
             ['Compression references', 'arrow-right', 'Record relaxed and compressed ring distances against a stable target.'],
             ['Starting orientation', 'calibration', 'Save the reference pitch and roll, device, and mounting version.'],
         ],
@@ -80,9 +80,9 @@ $content = [
         'empty_text' => 'The ESP32-CAM will send measurements and session events over Wi-Fi. Pairing is not implemented yet.',
         'cta' => ['Check calibration', 'calibration', 'calibration'],
         'tabs' => [
-            ['FSR402 · Squeeze', 'target', 'Calibrated contact level at the padded grip.'],
-            ['HC-SR04 · Compression', 'arrow-right', 'Ultrasonic distance change as the ring compresses and releases.'],
-            ['MPU-6050 · Orientation', 'calibration', 'Pitch and roll relative to your calibrated starting angle.'],
+            ['Touch sensor', 'target', 'On/off touch input at the grip.'],
+            ['Compression (HC-SR04)', 'arrow-right', 'Ultrasonic distance change as the ring compresses and releases.'],
+            ['Orientation (MPU-6050)', 'calibration', 'Pitch and roll relative to your calibrated starting angle.'],
         ],
         'note' => 'Sensor readings describe ring handling only. They do not establish posture or muscle engagement.',
     ],

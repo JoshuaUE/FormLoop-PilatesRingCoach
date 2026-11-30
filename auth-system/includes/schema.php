@@ -200,6 +200,20 @@ function ensure_formloop_schema(PDO $pdo): void
             CONSTRAINT fk_ud_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
             CONSTRAINT fk_ud_device FOREIGN KEY (device_id) REFERENCES devices (id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS user_profiles (
+            user_id INT NOT NULL PRIMARY KEY,
+            display_name VARCHAR(40) NULL,
+            avatar_file VARCHAR(48) NULL,
+            avatar_updated_at DATETIME NULL,
+            theme ENUM('system','light','dark') NOT NULL DEFAULT 'system',
+            height_cm DECIMAL(5,1) NULL,
+            weight_kg DECIMAL(5,1) NULL,
+            show_in_community TINYINT(1) NOT NULL DEFAULT 0,
+            community_joined_at DATETIME NULL,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            CONSTRAINT fk_profile_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     ];
 
     foreach ($ddl as $sql) {

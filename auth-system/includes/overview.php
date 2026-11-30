@@ -1,196 +1,179 @@
 <?php
 declare(strict_types=1);
 
-$today = new DateTimeImmutable('today', new DateTimeZone('Asia/Manila'));
-$start = $today->modify('monday this week')->modify('-11 weeks');
-$kpis = $flState['kpis'] ?? [
-    'completed_sessions' => 0,
-    'active_days' => 0,
-    'valid_hold_minutes' => 0,
-    'completed_reps' => 0,
-];
+$today = fl_manila_today();
+$start = fl_window_start();
+$kpis = $flState['kpis'];
 $heatmap = $flState['heatmap'] ?? [];
 $dev = $flState['primary_device'] ?? null;
-$freshness = $dev['freshness'] ?? ['status' => 'offline', 'label' => 'Not paired'];
-$sessions = $flState['sessions'] ?? [];
-$latestSession = $sessions[0] ?? null;
+$freshness = $dev['freshness'] ?? ['status' => 'offline', 'label' => 'Ring not connected yet'];
+$latest = $flState['latest_counted_session'] ?? null;
 $participants = $flState['participants'] ?? [];
 $activeParticipant = $flState['active_participant'] ?? null;
+$stats = $insights['stats'] ?? ['streak' => 0, 'active_days_28' => 0];
+$rec = $insights['recommendation'] ?? ['routine' => null, 'reasons' => [], 'gate' => null, 'tip' => ''];
+$recRoutine = $rec['routine'];
+$hasActivity = $heatmap !== [];
+$weekStart = $today->modify('monday this week');
 
-$stats = [
-    ['Completed sessions', (string) $kpis['completed_sessions'], '', 'ov-kpi-sessions', 'All saved finishes'],
-    ['Active days', (string) $kpis['active_days'], '', 'ov-kpi-days', 'Last 12 weeks'],
-    ['Valid hold time', (string) $kpis['valid_hold_minutes'], 'min', 'ov-kpi-hold', 'In-range hold total'],
-    ['Completed reps', (string) $kpis['completed_reps'], '', 'ov-kpi-reps', 'Validated releases'],
+$kpiTiles = [
+    ['Sets', (string) $kpis['sessions'], '', 'With at least one rep'],
+    ['Full sets', (string) $kpis['full_sets'], '', 'Every planned rep'],
+    ['Reps', (string) $kpis['completed_reps'], '', 'Across all sets'],
+    ['Hold time', (string) $kpis['valid_hold_minutes'], 'min', 'In good form'],
 ];
 ?>
-<div class="overview">
-    <div class="toolbar-strip">
-        <div class="toolbar-left">
-            <label class="sr-only" for="ov-participant-select">Participant</label>
-            <select class="select-pill" id="ov-participant-select" data-participant-switch>
-                <?php foreach ($participants as $p): ?>
-                    <option value="<?= (int) $p['id'] ?>" <?= ($activeParticipant && (int) $activeParticipant['id'] === (int) $p['id']) ? 'selected' : '' ?>>
-                        <?= e($p['display_name']) ?>
-                    </option>
-                <?php endforeach; ?>
-            </select>
-        </div>
-        <div class="toolbar-right">
-            <a class="btn btn-outline btn-sm" href="dashboard.php?page=calibration">
-                <?= icon('calibration', 'icon-sm') ?> Calibrate
-            </a>
-        </div>
-    </div>
-
-    <section class="stats" aria-label="Practice summary">
-        <?php foreach ($stats as [$label, $value, $unit, $id, $note]): ?>
-            <article class="stat">
-                <span class="stat-label"><?= e($label) ?></span>
-                <strong class="stat-value mono-num"><span id="<?= e($id) ?>"><?= e($value) ?></span><?php if ($unit !== ''): ?> <small><?= e($unit) ?></small><?php endif; ?></strong>
-                <small class="stat-note"><?= e($note) ?></small>
-            </article>
-        <?php endforeach; ?>
+<div class="page-grid overview-v2">
+    <section class="panel quickstart" aria-labelledby="qs-title">
+        <p class="panel-kicker">Recommended for you</p>
+        <?php if ($recRoutine !== null): ?>
+            <h2 id="qs-title"><?= e($recRoutine['name']) ?></h2>
+            <p class="qs-meta">
+                <span><?= (int) $recRoutine['reps'] ?> reps, <?= (int) $recRoutine['hold_seconds'] ?> s hold</span>
+                <span class="badge <?= !empty($recRoutine['is_calibrated']) ? 'is-online' : 'is-stale' ?>">
+                    <?= !empty($recRoutine['is_calibrated']) ? 'Calibrated' : 'Needs calibration' ?>
+                </span>
+            </p>
+            <p class="qs-reason"><?= e($rec['reasons'][0] ?? '') ?></p>
+            <div class="btn-row">
+                <?php if ($rec['gate'] === 'pair'): ?>
+                    <a class="btn btn-primary" href="dashboard.php?page=device"><?= icon('wifi', 'icon-sm') ?> <span class="lbl-long">Pair your ring</span><span class="lbl-short">Pair ring</span></a>
+                <?php elseif ($rec['gate'] === 'calibrate'): ?>
+                    <a class="btn btn-primary" href="dashboard.php?page=calibration&routine_id=<?= (int) $recRoutine['id'] ?>"><?= icon('calibration', 'icon-sm') ?> <span class="lbl-long">Calibrate this routine</span><span class="lbl-short">Calibrate</span></a>
+                <?php else: ?>
+                    <a class="btn btn-primary" href="dashboard.php?page=workout&routine_id=<?= (int) $recRoutine['id'] ?>"><?= icon('play', 'icon-sm') ?> <span class="lbl-long">Start workout</span><span class="lbl-short">Start</span></a>
+                <?php endif; ?>
+                <a class="btn btn-ghost" href="dashboard.php?page=routines&tab=for_you">Why this?</a>
+            </div>
+        <?php else: ?>
+            <h2 id="qs-title">Create your first routine</h2>
+            <p class="qs-reason">Routines set your reps, hold time, and form limits.</p>
+            <div class="btn-row"><a class="btn btn-primary" href="dashboard.php?page=routines&tab=library"><?= icon('plus', 'icon-sm') ?> Add a routine</a></div>
+        <?php endif; ?>
     </section>
 
-    <div class="overview-grid" id="overview-deck" role="group" aria-roledescription="carousel"
-         aria-label="Overview cards" tabindex="0">
-        <section class="panel calendar-panel" aria-labelledby="practice-title">
-            <div class="panel-head">
-                <div>
-                    <h2 id="practice-title">Your practice</h2>
-                    <p>Daily session consistency across the last 12 weeks.</p>
+    <section class="panel telemetry" aria-labelledby="tele-title">
+        <div class="panel-head">
+            <h2 id="tele-title">Your ring</h2>
+            <span class="badge is-<?= e($freshness['status']) ?>" id="ov-ring-status-pill"><?= e($freshness['status'] === 'online' ? 'Live' : ($freshness['status'] === 'stale' ? 'Quiet' : 'Offline')) ?></span>
+        </div>
+        <?php if ($dev !== null):
+            $ovTofOk = ((int) ($dev['live_tof_ok'] ?? 1)) === 1 && !in_array('tof_missing', $dev['live_causes'] ?? [], true);
+            $ovImuOk = ((int) ($dev['live_imu_ok'] ?? 1)) === 1 && !in_array('imu_missing', $dev['live_causes'] ?? [], true);
+            ?>
+            <div class="mini-sensor-grid" id="ov-sensor-grid">
+                <div class="mini-sensor">
+                    <span class="mini-sensor-lbl">Touch</span>
+                    <strong id="ov-fsr"><?= (float) $dev['live_fsr_pct'] >= 50 ? 'On' : 'Off' ?></strong>
                 </div>
-                <span class="badge">Last 12 weeks</span>
+                <div class="mini-sensor">
+                    <span class="mini-sensor-lbl">Compression</span>
+                    <strong class="mono-num" id="ov-tof"><?= $ovTofOk ? ((int) $dev['live_tof_mm'] . ' mm') : '—' ?></strong>
+                </div>
+                <div class="mini-sensor">
+                    <span class="mini-sensor-lbl">Tilt</span>
+                    <strong class="mono-num" id="ov-tilt"><?= $ovImuOk ? e(number_format((float) $dev['live_tilt_deg'], 1)) . '°' : '—' ?></strong>
+                </div>
             </div>
+            <div class="ring-foot-link">
+                <span>State: <strong id="ov-live-state"><?= e(fl_state_label($dev['live_state'])) ?></strong></span>
+                <?php require __DIR__ . '/hardware_popover.php'; ?>
+            </div>
+        <?php else: ?>
+            <p class="panel-copy">Pair your ring over Wi-Fi to see live touch, compression, and tilt.</p>
+            <a class="text-link" href="dashboard.php?page=device">Pair your ring <?= icon('arrow-up-right', 'icon-sm') ?></a>
+        <?php endif; ?>
+    </section>
 
-            <div class="calendar-wrap">
-                <div class="calendar" role="grid" aria-label="Activity calendar for the last 12 weeks">
+    <div class="tabs ov-tabs" role="tablist" aria-label="Overview sections">
+        <button class="tab" type="button" role="tab" id="ov-tab-week" aria-selected="true" aria-controls="ov-panel-week" tabindex="0">This week</button>
+        <button class="tab" type="button" role="tab" id="ov-tab-latest" aria-selected="false" aria-controls="ov-panel-latest" tabindex="-1">Latest</button>
+        <button class="tab" type="button" role="tab" id="ov-tab-summary" aria-selected="false" aria-controls="ov-panel-summary" tabindex="-1">Summary</button>
+    </div>
+
+    <section class="panel activity ov-pane" role="tabpanel" id="ov-panel-week" aria-labelledby="ov-tab-week">
+        <div class="panel-head">
+            <h2>Activity</h2>
+            <?php if ((int) $stats['streak'] > 0): ?>
+                <span class="streak-chip"><?= icon('flame', 'icon-sm') ?> <?= (int) $stats['streak'] ?>-day streak</span>
+            <?php endif; ?>
+        </div>
+
+        <ol class="week-strip<?= $hasActivity ? '' : ' is-empty' ?>" aria-label="This week">
+            <?php for ($d = 0; $d < 7; $d++):
+                $day = $weekStart->modify("+{$d} days");
+                $iso = $day->format('Y-m-d');
+                $info = $heatmap[$iso] ?? null;
+                $isToday = $iso === $today->format('Y-m-d');
+                $future = $day > $today;
+                ?>
+                <li class="week-day<?= $info ? ' is-done' : '' ?><?= $isToday ? ' is-today' : '' ?><?= $future ? ' is-future' : '' ?>">
+                    <span class="week-day-name"><?= e($day->format('D')) ?></span>
+                    <span class="week-day-dot" aria-hidden="true"><?= $info ? icon('check', 'icon-sm') : '' ?></span>
+                    <span class="sr-only"><?= $info ? (int) $info['sessions'] . ' sets, ' . (int) $info['reps'] . ' reps' : ($future ? 'upcoming' : 'no sets') ?></span>
+                </li>
+            <?php endfor; ?>
+        </ol>
+
+        <?php if (!$hasActivity): ?>
+            <p class="activity-empty">Finish your first full set to start your streak.</p>
+        <?php else: ?>
+            <div class="calendar-wrap heatmap-desktop">
+                <div class="calendar" role="grid" aria-label="Activity for the last 12 weeks">
                     <?php for ($i = 0; $i < 84; $i++):
                         $day = $start->modify('+' . $i . ' days');
                         $iso = $day->format('Y-m-d');
                         $future = $day > $today;
                         $isToday = $iso === $today->format('Y-m-d');
-                        $label = $day->format('j F Y');
                         $dayInfo = $heatmap[$iso] ?? null;
                         $cnt = $dayInfo ? (int) $dayInfo['sessions'] : 0;
                         $reps = $dayInfo ? (int) $dayInfo['reps'] : 0;
                         $levelClass = $cnt >= 2 ? ' is-full' : ($cnt === 1 ? ' is-some' : '');
-                        $stateText = $future ? 'upcoming day' : ($cnt > 0 ? "{$cnt} session(s), {$reps} reps" : 'no sessions recorded');
+                        $stateText = $future ? 'upcoming day' : ($cnt > 0 ? "{$cnt} set(s), {$reps} reps" : 'no sets');
                         ?>
                         <button class="day<?= $future ? ' is-future' : '' ?><?= $isToday ? ' is-today' : '' ?><?= $levelClass ?>"
-                                type="button"
-                                <?= $future ? 'disabled' : '' ?>
-                                tabindex="<?= $isToday ? '0' : '-1' ?>"
-                                role="gridcell"
-                                aria-label="<?= e($label) ?>: <?= e($stateText) ?>"
+                                type="button" <?= $future ? 'disabled' : '' ?>
+                                tabindex="<?= $isToday ? '0' : '-1' ?>" role="gridcell"
+                                aria-label="<?= e($day->format('j F Y')) ?>: <?= e($stateText) ?>"
                                 data-date="<?= e($day->format('F j, Y')) ?>"
-                                data-sessions="<?= $cnt ?>"
-                                data-reps="<?= $reps ?>"
+                                data-sessions="<?= $cnt ?>" data-reps="<?= $reps ?>"
                                 data-state="<?= $isToday ? 'today' : ($future ? 'future' : ($cnt > 0 ? 'active' : 'empty')) ?>"></button>
                     <?php endfor; ?>
                 </div>
-                <div class="calendar-footer">
-                    <span id="day-detail" role="status" aria-live="polite">
-                        <?= (int) $kpis['active_days'] ?> active day<?= ((int) $kpis['active_days']) === 1 ? '' : 's' ?> · Select any day to inspect.
-                    </span>
-                    <span class="legend" aria-label="Activity scale">
-                        <span class="legend-label">Less</span>
-                        <i class="legend-swatch is-empty" aria-hidden="true"></i>
-                        <i class="legend-swatch is-some" aria-hidden="true"></i>
-                        <i class="legend-swatch is-full" aria-hidden="true"></i>
-                        <span class="legend-label">More</span>
-                    </span>
-                </div>
+                <p class="calendar-footer" id="day-detail" role="status" aria-live="polite">
+                    <?= (int) $kpis['active_days'] ?> active day<?= ((int) $kpis['active_days']) === 1 ? '' : 's' ?> in 12 weeks. Select a day for details.
+                </p>
             </div>
-        </section>
+        <?php endif; ?>
+    </section>
 
-        <section class="panel ring-panel" aria-labelledby="ring-title">
-            <div class="panel-head">
-                <div>
-                    <h2 id="ring-title">Ring telemetry</h2>
-                    <p><?= $dev ? e($dev['name']) . ' · ESP32-CAM' : 'Pair your ESP32-CAM over Wi-Fi' ?></p>
-                </div>
-                <span class="badge is-<?= e($freshness['status']) ?>" id="ov-ring-status-pill"><?= e($freshness['status'] === 'online' ? 'Live' : ($freshness['status'] === 'stale' ? 'Stale' : 'Offline')) ?></span>
-            </div>
-
-            <?php if ($dev !== null):
-                $ovTofOk = ((int) ($dev['live_tof_ok'] ?? 1)) === 1 && !in_array('tof_missing', $dev['live_causes'] ?? [], true);
-                $ovImuOk = ((int) ($dev['live_imu_ok'] ?? 1)) === 1 && !in_array('imu_missing', $dev['live_causes'] ?? [], true);
-                ?>
-                <div class="mini-sensor-grid" id="ov-sensor-grid">
-                    <div class="mini-sensor">
-                        <span class="mini-sensor-lbl">Squeeze</span>
-                        <strong class="mono-num" id="ov-fsr"><?= e(number_format((float) $dev['live_fsr_pct'], 0)) ?>%</strong>
-                        <small>FSR402</small>
-                    </div>
-                    <div class="mini-sensor">
-                        <span class="mini-sensor-lbl">Compress</span>
-                        <strong class="mono-num" id="ov-tof"><?= $ovTofOk ? ((int) $dev['live_tof_mm'] . ' mm') : '—' ?></strong>
-                        <small>HC-SR04</small>
-                    </div>
-                    <div class="mini-sensor">
-                        <span class="mini-sensor-lbl">Tilt</span>
-                        <strong class="mono-num" id="ov-tilt"><?= $ovImuOk ? e(number_format((float) $dev['live_tilt_deg'], 1)) . '°' : '—' ?></strong>
-                        <small>MPU-6050</small>
-                    </div>
-                </div>
-                <div class="ring-foot-link">
-                    <span class="mono-num muted-xs">State: <strong id="ov-live-state"><?= e($dev['live_state']) ?></strong></span>
-                    <a class="text-link" href="dashboard.php?page=device">Manage ring <?= icon('arrow-up-right', 'icon-sm') ?></a>
-                </div>
-            <?php else: ?>
-                <div class="ring-body">
-                    <div class="ring-visual" aria-hidden="true"><span></span></div>
-                    <h3>Connect your ESP32-CAM</h3>
-                    <p>Generate a Wi-Fi device token so your ring streams sensors and saves sessions.</p>
-                    <a class="text-link" href="dashboard.php?page=device">Pair ring now <?= icon('arrow-up-right', 'icon-sm') ?></a>
-                </div>
-            <?php endif; ?>
-        </section>
-
-        <section class="panel recent-panel" aria-labelledby="recent-title">
-            <div class="panel-head">
-                <div>
-                    <h2 id="recent-title">Latest session</h2>
-                    <p>Most recent completed or interrupted hold set.</p>
-                </div>
-                <a class="text-link" href="dashboard.php?page=sessions">All history</a>
-            </div>
-            <?php if ($latestSession !== null): ?>
-                <div class="recent-session-card">
-                    <div class="recent-session-main">
-                        <strong><?= e($latestSession['routine_name_snapshot']) ?></strong>
-                        <small class="mono-num">
-                            <?= e(substr((string) $latestSession['started_at'], 0, 16)) ?> ·
-                            <?= (int) $latestSession['completed_reps'] ?>/<?= (int) $latestSession['planned_reps'] ?> reps ·
-                            <?= e(number_format(((int) $latestSession['valid_hold_ms']) / 1000, 1)) ?>s valid
-                        </small>
-                    </div>
-                    <span class="badge is-<?= $latestSession['status'] === 'completed' ? 'online' : 'stale' ?>">
-                        <?= e(ucfirst(str_replace('_', ' ', (string) $latestSession['status']))) ?>
-                    </span>
-                </div>
-            <?php else: ?>
-                <div class="recent-empty">
-                    <span class="recent-icon" aria-hidden="true"><?= icon('clock', '', 24) ?></span>
-                    <div>
-                        <h3>Your story starts with one session</h3>
-                        <p>Completed and interrupted workouts will appear here.</p>
-                    </div>
-                    <a class="btn btn-outline btn-sm" href="dashboard.php?page=workout">Start</a>
-                </div>
-            <?php endif; ?>
-        </section>
-    </div>
-
-    <div class="deck-controls">
-        <button class="deck-arrow" type="button" data-deck-prev aria-label="Previous overview card"><?= icon('chevron-left', 'icon-sm') ?></button>
-        <div class="deck-dots" aria-label="Choose overview card">
-            <button class="deck-dot is-active" type="button" data-deck-dot="0" aria-label="Show practice card" aria-pressed="true"></button>
-            <button class="deck-dot" type="button" data-deck-dot="1" aria-label="Show ring card" aria-pressed="false"></button>
-            <button class="deck-dot" type="button" data-deck-dot="2" aria-label="Show recent sessions card" aria-pressed="false"></button>
+    <section class="panel latest ov-pane" role="tabpanel" id="ov-panel-latest" aria-labelledby="ov-tab-latest" hidden>
+        <div class="panel-head">
+            <h2>Latest set</h2>
+            <a class="text-link" href="dashboard.php?page=progress&tab=history">All sets</a>
         </div>
-        <button class="deck-arrow" type="button" data-deck-next aria-label="Next overview card"><?= icon('chevron-right', 'icon-sm') ?></button>
-    </div>
+        <?php if ($latest !== null): ?>
+            <div class="latest-body">
+                <strong class="latest-name"><?= e($latest['routine_name_snapshot']) ?></strong>
+                <span class="latest-stats"><?= (int) $latest['completed_reps'] ?> of <?= (int) $latest['planned_reps'] ?> reps, <?= e(number_format(((int) $latest['valid_hold_ms']) / 1000, 1)) ?> s held in good form</span>
+                <small class="latest-date"><?= e((new DateTimeImmutable((string) $latest['started_at']))->format('D j M, g:i a')) ?></small>
+                <span class="badge <?= $latest['status'] === 'completed' ? 'is-online' : 'is-stale' ?>"><?= $latest['status'] === 'completed' ? 'Completed' : 'Stopped early' ?></span>
+            </div>
+        <?php else: ?>
+            <p class="panel-copy">No sets yet. Your most recent set will show here.</p>
+        <?php endif; ?>
+    </section>
+
+    <section class="panel summary ov-pane" role="tabpanel" id="ov-panel-summary" aria-labelledby="ov-tab-summary" hidden>
+        <h2 class="sr-only">Summary</h2>
+        <div class="kpi-grid">
+            <?php foreach ($kpiTiles as [$label, $value, $unit, $note]): ?>
+                <div class="kpi">
+                    <span class="kpi-label"><?= e($label) ?></span>
+                    <strong class="kpi-value mono-num"><?= e($value) ?><?php if ($unit !== ''): ?> <small><?= e($unit) ?></small><?php endif; ?></strong>
+                    <small class="kpi-note"><?= e($note) ?></small>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    </section>
 </div>

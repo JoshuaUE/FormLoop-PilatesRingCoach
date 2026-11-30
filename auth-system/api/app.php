@@ -6,6 +6,8 @@ require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/schema.php';
 require_once __DIR__ . '/../includes/formloop_service.php';
+require_once __DIR__ . '/../includes/profile.php';
+require_once __DIR__ . '/../includes/insights.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -78,6 +80,14 @@ try {
                 app_json_out(404, ['ok' => false, 'error' => 'Session not found']);
             }
             app_json_out(200, ['ok' => true, 'session' => $detail]);
+        }
+
+        if ($action === 'community') {
+            $community = fl_fetch_community($pdo, $userId);
+            if (!$community['opted_in']) {
+                app_json_out(200, ['ok' => true, 'opt_in_required' => true, 'members' => []]);
+            }
+            app_json_out(200, ['ok' => true, 'opt_in_required' => false, 'members' => $community['members']]);
         }
 
         app_json_out(400, ['ok' => false, 'error' => 'Unknown GET action']);
@@ -486,6 +496,143 @@ try {
                 'motor_probe' => 'Steady 1 s motor probe queued.',
             },
         ]);
+    }
+
+    // Profile & settings ------------------------------------------------
+    if ($action === 'update_profile') {
+        $name = trim((string) ($body['display_name'] ?? ''));
+        if ($name !== '' && !preg_match("/^[\p{L}\p{N} .'\-_]{1,40}$/u", $name)) {
+            app_json_out(422, ['ok' => false, 'error' => 'Use 1–40 letters, numbers, spaces, or . \' - _ in your display name.']);
+        }
+        fl_ensure_profile_row($pdo, $userId);
+        $pdo->prepare('UPDATE user_profiles SET display_name = ? WHERE user_id = ?')
+            ->execute([$name === '' ? null : $name, $userId]);
+        app_json_out(200, ['ok' => true, 'message' => 'Profile saved.', 'name' => fl_get_profile($pdo, $userId)['name']]);
+    }
+
+    if ($action === 'save_body_metrics') {
+        $h = trim((string) ($body['height_cm'] ?? ''));
+        $w = trim((string) ($body['weight_kg'] ?? ''));
+        if ($h === '' && $w === '') {
+            $height = null;
+            $weight = null;
+        } else {
+            $height = is_numeric($h) ? round((float) $h, 1) : -1;
+            $weight = is_numeric($w) ? round((float) $w, 1) : -1;
+            if ($height < 100 || $height > 250) {
+                app_json_out(422, ['ok' => false, 'error' => 'Enter a height between 100 and 250 cm.']);
+            }
+            if ($weight < 25 || $weight > 300) {
+                app_json_out(422, ['ok' => false, 'error' => 'Enter a weight between 25 and 300 kg.']);
+            }
+        }
+        fl_ensure_profile_row($pdo, $userId);
+        $pdo->prepare('UPDATE user_profiles SET height_cm = ?, weight_kg = ? WHERE user_id = ?')
+            ->execute([$height, $weight, $userId]);
+        app_json_out(200, [
+            'ok' => true,
+            'message' => $height === null ? 'Body details cleared.' : 'Body details saved.',
+            'bmi' => fl_bmi($height, $weight),
+        ]);
+    }
+
+    if ($action === 'set_theme') {
+        $theme = (string) ($body['theme'] ?? '');
+        if (!in_array($theme, FL_THEMES, true)) {
+            app_json_out(422, ['ok' => false, 'error' => 'Choose system, light or dark.']);
+        }
+        fl_ensure_profile_row($pdo, $userId);
+        $pdo->prepare('UPDATE user_profiles SET theme = ? WHERE user_id = ?')->execute([$theme, $userId]);
+        app_json_out(200, ['ok' => true, 'message' => 'Theme saved.']);
+    }
+
+    if ($action === 'set_community_visibility') {
+        $show = !empty($body['show']) && $body['show'] !== '0' && $body['show'] !== 'false';
+        fl_ensure_profile_row($pdo, $userId);
+        $pdo->prepare(
+            'UPDATE user_profiles SET show_in_community = ?,
+                community_joined_at = IF(? = 1, COALESCE(community_joined_at, NOW()), NULL)
+             WHERE user_id = ?'
+        )->execute([$show ? 1 : 0, $show ? 1 : 0, $userId]);
+        app_json_out(200, ['ok' => true, 'message' => $show ? 'You now appear in Community.' : 'You no longer appear in Community.']);
+    }
+
+    if ($action === 'upload_avatar') {
+        $file = $_FILES['avatar'] ?? null;
+        if (!is_array($file) || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file((string) $file['tmp_name'])) {
+            app_json_out(422, ['ok' => false, 'error' => 'Choose an image to upload.']);
+        }
+        $maxBytes = extension_loaded('gd') ? 2 * 1024 * 1024 : 300 * 1024;
+        if ((int) $file['size'] <= 0 || (int) $file['size'] > $maxBytes) {
+            app_json_out(422, ['ok' => false, 'error' => 'That image is too large. Try a smaller photo.']);
+        }
+        $tmp = (string) $file['tmp_name'];
+        $mime = (new finfo(FILEINFO_MIME_TYPE))->file($tmp) ?: '';
+        $extByMime = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
+        if (!isset($extByMime[$mime])) {
+            app_json_out(422, ['ok' => false, 'error' => 'Use a JPG, PNG or WebP image.']);
+        }
+        $info = @getimagesize($tmp);
+        if ($info === false || $info[0] < 32 || $info[1] < 32 || $info[0] > 4096 || $info[1] > 4096 || $info[0] * $info[1] > 16000000) {
+            app_json_out(422, ['ok' => false, 'error' => 'That image could not be read, or its size is out of range.']);
+        }
+        if (!is_dir(FL_AVATAR_DIR) && !mkdir(FL_AVATAR_DIR, 0750, true) && !is_dir(FL_AVATAR_DIR)) {
+            throw new RuntimeException('Avatar directory unavailable');
+        }
+        $base = bin2hex(random_bytes(16));
+        if (extension_loaded('gd')) {
+            // Re-encode on the server: decode, centre-crop, resample to 256x256.
+            $src = match ($mime) {
+                'image/jpeg' => @imagecreatefromjpeg($tmp),
+                'image/png' => @imagecreatefrompng($tmp),
+                'image/webp' => @imagecreatefromwebp($tmp),
+            };
+            if (!$src) {
+                app_json_out(422, ['ok' => false, 'error' => 'That image could not be read.']);
+            }
+            $side = min(imagesx($src), imagesy($src));
+            $dst = imagecreatetruecolor(256, 256);
+            imagecopyresampled($dst, $src, (int) ((imagesx($src) - $side) / 2), (int) ((imagesy($src) - $side) / 2), 0, 0, 256, 256, $side, $side);
+            $ext = function_exists('imagewebp') ? 'webp' : 'png';
+            $target = FL_AVATAR_DIR . "/{$base}.{$ext}";
+            $ok = $ext === 'webp' ? imagewebp($dst, $target, 85) : imagepng($dst, $target, 6);
+            if (!$ok) {
+                throw new RuntimeException('Avatar encode failed');
+            }
+        } else {
+            // No GD: the browser already resized to 256x256; accept only that exact shape.
+            if ($info[0] !== 256 || $info[1] !== 256) {
+                app_json_out(422, ['ok' => false, 'error' => 'Image must be resized to 256×256 before upload. Reload the page and try again.']);
+            }
+            $ext = $extByMime[$mime];
+            $target = FL_AVATAR_DIR . "/{$base}.{$ext}";
+            if (!move_uploaded_file($tmp, $target)) {
+                throw new RuntimeException('Avatar move failed');
+            }
+        }
+        @chmod($target, 0640);
+
+        fl_ensure_profile_row($pdo, $userId);
+        $old = $pdo->prepare('SELECT avatar_file FROM user_profiles WHERE user_id = ?');
+        $old->execute([$userId]);
+        $oldFile = (string) ($old->fetchColumn() ?: '');
+        $pdo->prepare('UPDATE user_profiles SET avatar_file = ?, avatar_updated_at = NOW() WHERE user_id = ?')
+            ->execute(["{$base}.{$ext}", $userId]);
+        if ($oldFile !== '' && preg_match(FL_AVATAR_NAME_RE, $oldFile)) {
+            @unlink(FL_AVATAR_DIR . '/' . $oldFile);
+        }
+        app_json_out(200, ['ok' => true, 'message' => 'Profile picture updated.', 'avatar_url' => fl_get_profile($pdo, $userId)['avatar_url']]);
+    }
+
+    if ($action === 'delete_avatar') {
+        $old = $pdo->prepare('SELECT avatar_file FROM user_profiles WHERE user_id = ?');
+        $old->execute([$userId]);
+        $oldFile = (string) ($old->fetchColumn() ?: '');
+        $pdo->prepare('UPDATE user_profiles SET avatar_file = NULL, avatar_updated_at = NULL WHERE user_id = ?')->execute([$userId]);
+        if ($oldFile !== '' && preg_match(FL_AVATAR_NAME_RE, $oldFile)) {
+            @unlink(FL_AVATAR_DIR . '/' . $oldFile);
+        }
+        app_json_out(200, ['ok' => true, 'message' => 'Profile picture removed.']);
     }
 
     app_json_out(400, ['ok' => false, 'error' => 'Unknown POST action']);

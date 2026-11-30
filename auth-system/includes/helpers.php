@@ -45,3 +45,21 @@ function redirect(string $location): never
     header('Location: ' . $location);
     exit;
 }
+
+/**
+ * Plain-language name for a ring state (firmware sends IDLE, HOLDING, ...).
+ * Keep in sync with STATE_LABELS in assets/dashboard.js.
+ */
+function fl_state_label(?string $state): string
+{
+    return match (strtoupper((string) $state)) {
+        'READY' => 'Get into position',
+        'HOLDING' => 'Holding',
+        'CORRECTING' => 'Paused, adjust form',
+        'RECOVERY' => 'Rest',
+        'COMPLETE' => 'Workout complete',
+        'STOPPED' => 'Stopped',
+        'FAULT' => 'Sensor problem',
+        default => 'Idle',
+    };
+}

@@ -53,7 +53,64 @@
         return data;
     };
 
+    // Busy feedback: the button that triggered a request shows a spinner and
+    // can't be pressed twice until the server answers.
+    const markBusy = () => {
+        const btn = document.activeElement?.closest?.('button, a.btn');
+        if (!btn || btn.getAttribute('aria-busy') === 'true') return () => {};
+        const wasDisabled = btn.disabled;
+        btn.setAttribute('aria-busy', 'true');
+        if (btn.tagName === 'BUTTON') btn.disabled = true;
+        return () => {
+            btn.removeAttribute('aria-busy');
+            if (btn.tagName === 'BUTTON') btn.disabled = wasDisabled;
+        };
+    };
+
     const apiPost = async (action, payload = {}) => {
+        const done = markBusy();
+        try {
+            return await apiPostRaw(action, payload);
+        } finally {
+            done();
+        }
+    };
+
+    // Inline confirmation placed next to the control it affects.
+    // Resolves true only when the named action button is pressed.
+    const confirmInline = (anchor, { message, confirmLabel }) => new Promise((resolve) => {
+        document.querySelectorAll('.inline-confirm').forEach((n) => n.remove());
+        const box = document.createElement('div');
+        box.className = 'inline-confirm';
+        box.setAttribute('role', 'alertdialog');
+        box.setAttribute('aria-live', 'assertive');
+        box.innerHTML = `<p>${escapeHtml(message)}</p>
+            <div class="inline-confirm-actions">
+                <button type="button" class="btn btn-danger btn-sm" data-confirm>${escapeHtml(confirmLabel)}</button>
+                <button type="button" class="btn btn-outline btn-sm" data-cancel>Cancel</button>
+            </div>`;
+        anchor.insertAdjacentElement('afterend', box);
+        const finish = (ok) => {
+            box.remove();
+            anchor.focus();
+            resolve(ok);
+        };
+        box.querySelector('[data-confirm]').addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            box.remove();
+            resolve(true);
+        });
+        box.querySelector('[data-cancel]').addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            finish(false);
+        });
+        box.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Escape') finish(false);
+        });
+        box.querySelector('[data-cancel]').focus();
+    });
+
+    const apiPostRaw = async (action, payload = {}) => {
         const res = await fetch(apiUrl, {
             method: 'POST',
             headers: {
@@ -129,6 +186,7 @@
     /* Tabs --------------------------------------------------------------- */
     document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
         const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+        const urlTabs = tablist.hasAttribute('data-url-tabs');
         const activate = (tab) => {
             tabs.forEach((item) => {
                 const selected = item === tab;
@@ -138,6 +196,12 @@
                 if (panel) panel.hidden = !selected;
             });
             tab.focus();
+            // Page-level tabs are deep-linkable: ?page=progress&tab=history
+            if (urlTabs && tab.dataset.tabKey) {
+                const url = new URL(window.location.href);
+                url.searchParams.set('tab', tab.dataset.tabKey);
+                window.history.replaceState(null, '', url);
+            }
         };
         tabs.forEach((tab, index) => {
             tab.addEventListener('click', () => activate(tab));
@@ -164,8 +228,8 @@
             const label = day.dataset.date || '';
             const count = Number(day.dataset.sessions || 0);
             const reps = Number(day.dataset.reps || 0);
-            if (count > 0) return `${label} · ${count} session${count === 1 ? '' : 's'} (${reps} reps)`;
-            return day.dataset.state === 'today' ? `${label} · Today · No sessions yet.` : `${label} · No sessions recorded.`;
+            if (count > 0) return `${label}: ${count} session${count === 1 ? '' : 's'}, ${reps} reps`;
+            return day.dataset.state === 'today' ? `${label} (today): no sessions yet.` : `${label}: no sessions recorded.`;
         };
         const setCurrent = (day) => {
             days.forEach((item) => { item.tabIndex = item === day ? 0 : -1; });
@@ -236,13 +300,45 @@
     });
 
     /* Topbar & live telemetry renderer ----------------------------------- */
+    // Same paths as 'check' and 'alert' in includes/icons.php
+    const STATUS_ICON_OK = '<path d="M20 6 9 17l-5-5"/>';
+    const STATUS_ICON_ALERT = '<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.01"/>';
     const setStatusPill = (el, status, text) => {
         if (!el) return;
         el.classList.remove('is-ok', 'is-warn', 'is-fault', 'is-neutral');
         el.classList.add(status);
+        const svg = el.querySelector('svg');
+        if (svg) svg.innerHTML = (status === 'is-ok' || status === 'is-neutral') ? STATUS_ICON_OK : STATUS_ICON_ALERT;
         const span = el.querySelector('span:last-child');
         if (span) span.textContent = text;
     };
+
+    // Grip channel is a binary touch sensor. Firmware sends fsr_pct 0/100
+    // (older firmware: 0–65), so treat >= 50% as touched.
+    const isTouched = (dev) => Number(dev?.live_fsr_pct || 0) >= 50;
+    // Internal cause key stays "squeeze" for stored-history compatibility; show it as "touch".
+    const causeLabel = (c) => (c === 'squeeze' ? 'touch' : c);
+    // Keep in sync with fl_state_label() in includes/helpers.php
+    const STATE_LABELS = {
+        IDLE: 'Idle',
+        READY: 'Get into position',
+        HOLDING: 'Holding',
+        CORRECTING: 'Paused, adjust form',
+        RECOVERY: 'Rest',
+        COMPLETE: 'Workout complete',
+        STOPPED: 'Stopped',
+        FAULT: 'Sensor problem',
+    };
+    const stateLabel = (s) => STATE_LABELS[String(s || 'IDLE').toUpperCase()] || 'Idle';
+    const EVENT_LABELS = {
+        state_change: 'State changed',
+        rep_complete: 'Rep complete',
+        episode_start: 'Paused to correct',
+        episode_end: 'Resumed',
+        cause_change: 'Correction changed',
+        motor_settling: 'Buzz settling',
+    };
+    const eventLabel = (t) => EVENT_LABELS[t] || String(t).replace(/_/g, ' ');
 
     const renderLiveTelemetry = () => {
         const dev = appState.primary_device;
@@ -269,10 +365,10 @@
             const ovTof = document.getElementById('ov-tof');
             const ovTilt = document.getElementById('ov-tilt');
             const ovState = document.getElementById('ov-live-state');
-            if (ovFsr) ovFsr.textContent = `${Math.round(Number(dev.live_fsr_pct || 0))}%`;
+            if (ovFsr) ovFsr.textContent = isTouched(dev) ? 'On' : 'Off';
             if (ovTof) ovTof.textContent = tofOk ? `${Number(dev.live_tof_mm || 0)} mm` : '—';
             if (ovTilt) ovTilt.textContent = imuOk ? `${Number(dev.live_tilt_deg || 0).toFixed(1)}°` : '—';
-            if (ovState) ovState.textContent = dev.live_state || 'IDLE';
+            if (ovState) ovState.textContent = stateLabel(dev.live_state);
         }
 
         // Workout HUD
@@ -290,7 +386,7 @@
                 const fsrRange = document.getElementById('wk-fsr-range');
                 const tofRange = document.getElementById('wk-tof-range');
                 const imuRange = document.getElementById('wk-imu-range');
-                if (fsrRange) fsrRange.textContent = `Target ${selectedRoutine.fsr_min_pct}–${selectedRoutine.fsr_max_pct}%`;
+                if (fsrRange) fsrRange.textContent = 'Keep touching during each hold';
                 if (tofRange) tofRange.textContent = `Target ${selectedRoutine.tof_min_mm}–${selectedRoutine.tof_max_mm} mm`;
                 if (imuRange) imuRange.textContent = `Limit ±${selectedRoutine.tilt_max_deg}°`;
             }
@@ -307,7 +403,7 @@
             if (workoutStartBtn) workoutStartBtn.disabled = !routineCalibration;
             if (workoutGuidance) {
                 workoutGuidance.innerHTML = routineCalibration
-                    ? `Calibration v${routineCalibration.version} active · Hold timer advances only while all 3 sensors stay in range.`
+                    ? `Calibration v${routineCalibration.version} is active. The hold timer only runs while touch, compression and tilt are all in range.`
                     : `<strong>Calibrate this exercise before starting.</strong> <a class="text-link" id="wk-calibrate-link" href="dashboard.php?page=calibration&routine_id=${selectedRoutine?.id || 0}">Calibrate this exercise</a>`;
             }
 
@@ -323,7 +419,7 @@
             const statePill = document.getElementById('wk-state-pill');
             const stateLbl = document.getElementById('wk-state-label');
             if (statePill && stateLbl) {
-                stateLbl.textContent = state;
+                stateLbl.textContent = stateLabel(state);
                 statePill.className = 'hud-state-pill ' + (
                     state === 'HOLDING' ? 'is-holding' :
                     state === 'CORRECTING' ? 'is-correcting' :
@@ -337,7 +433,7 @@
             const targetEl = document.getElementById('wk-target');
             const repEl = document.getElementById('wk-rep');
             if (timerEl) timerEl.innerHTML = `${holdSec.toFixed(1)}<small>s</small>`;
-            if (targetEl) targetEl.textContent = `TARGET ${targetSec.toFixed(1)}s`;
+            if (targetEl) targetEl.textContent = `of ${targetSec.toFixed(1)} s`;
             if (repEl) {
                 const curRep = Number(dev?.live_rep || 0);
                 const maxRep = Number(dev?.live_target_reps || selectedRoutine?.reps || 5);
@@ -351,7 +447,7 @@
                 gauge.setAttribute('stroke-dashoffset', (circ * (1 - pct)).toFixed(1));
             }
 
-            const fsrPct = Number(dev?.live_fsr_pct || 0);
+            const touched = isTouched(dev);
             const tofMm = Number(dev?.live_tof_mm || 0);
             const tiltDeg = Number(dev?.live_tilt_deg || 0);
 
@@ -361,8 +457,8 @@
             const tofBar = document.getElementById('wk-tof-bar');
             const imuVal = document.getElementById('wk-imu-val');
             const imuBar = document.getElementById('wk-imu-bar');
-            if (fsrVal) fsrVal.textContent = `${Math.round(fsrPct)}%`;
-            if (fsrBar) fsrBar.style.width = `${Math.max(0, Math.min(100, fsrPct))}%`;
+            if (fsrVal) fsrVal.textContent = touched ? 'On' : 'Off';
+            if (fsrBar) fsrBar.style.width = touched ? '100%' : '0%';
             if (tofVal) tofVal.textContent = tofOk ? `${tofMm} mm` : '—';
             if (tofBar) {
                 const compPct = (tofOk && tofMm > 0) ? Math.max(0, Math.min(100, ((320 - tofMm) / 180) * 100)) : 0;
@@ -388,7 +484,7 @@
             setStatusPill(
                 fsrSt,
                 genericFault ? 'is-fault' : (causes.includes('squeeze') ? 'is-warn' : (isActive ? 'is-ok' : 'is-neutral')),
-                genericFault ? 'Fault' : (causes.includes('squeeze') ? 'Adjust' : (isActive ? 'OK' : 'Ready'))
+                genericFault ? 'Fault' : (causes.includes('squeeze') ? 'Touch!' : (isActive ? 'OK' : 'Ready'))
             );
             setStatusPill(
                 tofSt,
@@ -404,10 +500,10 @@
             const guidanceEl = document.getElementById('wk-guidance');
             if (guidanceEl && dev && (isActive || (routineCalibration && ['COMPLETE', 'STOPPED', 'FAULT'].includes(state)))) {
                 const msgByState = {
-                    READY: 'Squeeze into target range and hold steady to start timer...',
+                    READY: 'Touch the sensor, compress the ring into range and hold steady to start the timer...',
                     HOLDING: 'In range — keep holding steady!',
-                    CORRECTING: `Paused — adjust ${causes.join(', ') || 'form'} to resume.`,
-                    RECOVERY: 'Rep complete! Release grip and recover for the next rep.',
+                    CORRECTING: `Paused — adjust ${causes.map(causeLabel).join(', ') || 'form'} to resume.`,
+                    RECOVERY: 'Rep complete! Let go of the touch sensor and recover for the next rep.',
                     COMPLETE: 'Workout complete! Session uploaded to Session history.',
                     STOPPED: 'Workout stopped. Partial session saved to Session history.',
                     FAULT: 'Sensor fault detected on ring. Check Ultrasonic / IMU wiring.',
@@ -423,7 +519,7 @@
             const cFsr = document.getElementById('cal-live-fsr');
             const cTof = document.getElementById('cal-live-tof');
             const cAng = document.getElementById('cal-live-angle');
-            if (cFsr) cFsr.textContent = String(dev.live_fsr_raw || 0);
+            if (cFsr) cFsr.textContent = isTouched(dev) ? 'Yes' : 'No';
             if (cTof) cTof.textContent = tofOk ? String(dev.live_tof_mm || 0) : '—';
             if (cAng) cAng.textContent = imuOk ? `${Number(dev.live_pitch_deg || 0).toFixed(1)}° / ${Number(dev.live_roll_deg || 0).toFixed(1)}°` : 'Missing (0x68)';
             const calEllipse = document.getElementById('cal-ellipse');
@@ -448,11 +544,11 @@
             const dSt = document.getElementById('dev-state');
             const dAck = document.getElementById('dev-ack-routine');
             const dFw = document.getElementById('dev-fw');
-            if (dFsr) dFsr.innerHTML = `${Number(dev.live_fsr_raw || 0)} <small>(${Math.round(Number(dev.live_fsr_pct || 0))}%)</small>`;
+            if (dFsr) dFsr.textContent = isTouched(dev) ? 'Touched' : 'Not touched';
             if (dTof) dTof.textContent = tofOk ? `${Number(dev.live_tof_mm || 0)} mm` : '—';
             if (dImu) dImu.textContent = imuOk ? `${Number(dev.live_tilt_deg || 0).toFixed(1)}°` : '—';
-            if (dRp) dRp.textContent = imuOk ? `P ${Number(dev.live_pitch_deg || 0).toFixed(1)}° · R ${Number(dev.live_roll_deg || 0).toFixed(1)}°` : 'Missing (check 0x68)';
-            if (dSt) dSt.textContent = dev.live_state || 'IDLE';
+            if (dRp) dRp.textContent = imuOk ? `Pitch ${Number(dev.live_pitch_deg || 0).toFixed(1)}°, roll ${Number(dev.live_roll_deg || 0).toFixed(1)}°` : 'Missing (check 0x68)';
+            if (dSt) dSt.textContent = stateLabel(dev.live_state);
             if (dAck) dAck.textContent = dev.ack_routine_id ? `#${dev.ack_routine_id} v${dev.ack_routine_version}` : 'None yet';
             if (dFw) dFw.textContent = dev.firmware_version || '1.0.0';
         }
@@ -521,7 +617,7 @@
             document.getElementById('rt-cadence-rest').innerHTML = `Recovery: <strong>${r.recovery_seconds}s</strong>`;
             const pct = Math.round((Number(r.hold_seconds) / (Number(r.hold_seconds) + Number(r.recovery_seconds))) * 100);
             document.getElementById('rt-cadence-bar').style.width = `${pct}%`;
-            document.getElementById('rt-fsr-val').textContent = `${r.fsr_min_pct}–${r.fsr_max_pct}%`;
+            document.getElementById('rt-fsr-val').textContent = 'Required';
             document.getElementById('rt-tof-val').textContent = `${r.tof_min_mm}–${r.tof_max_mm} mm`;
             document.getElementById('rt-tilt-val').textContent = `±${r.tilt_max_deg}°`;
         };
@@ -596,7 +692,11 @@
         document.getElementById('rt-delete-btn')?.addEventListener('click', async () => {
             const r = currentRoutine();
             if (!r) return;
-            if (!window.confirm(`Delete or archive "${r.name}"? Past session snapshots are always preserved.`)) return;
+            const ok = await confirmInline(document.getElementById('rt-delete-btn'), {
+                message: `Delete "${r.name}"? Past sessions keep their own copy of it.`,
+                confirmLabel: 'Delete routine',
+            });
+            if (!ok) return;
             try {
                 const res = await apiPost('delete_routine', { id: Number(r.id) });
                 showToast(res.message);
@@ -660,15 +760,9 @@
             if (angEl) angEl.textContent = `${pitch}° / ${roll}°`;
         };
 
-        const manualToggle = document.getElementById('cal-toggle-manual');
-        const manualBox = document.getElementById('cal-manual-fields');
-        manualToggle?.addEventListener('click', () => {
-            if (!manualBox) return;
-            const willOpen = manualBox.hidden;
-            manualBox.hidden = !willOpen;
-            manualToggle.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-            manualToggle.textContent = willOpen ? 'Hide manual numbers' : 'Edit numbers manually';
-        });
+        const manualDialog = document.getElementById('cal-manual-dialog');
+        document.getElementById('cal-toggle-manual')?.addEventListener('click', () => manualDialog?.showModal());
+        manualDialog?.addEventListener('close', () => syncCalSummary());
 
         ['cal-in-rest', 'cal-in-comfort', 'cal-in-relaxed', 'cal-in-compressed', 'cal-in-pitch'].forEach((id) => {
             document.getElementById(id)?.addEventListener('input', syncCalSummary);
@@ -701,11 +795,15 @@
                 showToast('Ring is offline. Connect over Wi-Fi or adjust values manually in Step 3.', true);
                 return;
             }
+            if (!isTouched(dev)) {
+                showToast('No touch detected. Keep your hand on the touch sensor, then capture again.', true);
+                return;
+            }
             document.getElementById('cal-in-comfort').value = dev.live_fsr_raw;
             document.getElementById('cal-in-compressed').value = dev.live_tof_mm;
             document.getElementById('cal-val-comfort').textContent = dev.live_fsr_raw;
             document.getElementById('cal-val-compressed').textContent = dev.live_tof_mm;
-            showToast('Captured comfortable squeeze from ring.');
+            showToast('Captured touch and compression from ring.');
         });
 
         document.getElementById('cal-save-btn')?.addEventListener('click', async () => {
@@ -727,8 +825,8 @@
                 const routineId = Number(document.getElementById('cal-routine')?.value || 0);
                 const calOpt = document.querySelector(`#cal-routine option[value="${routineId}"]`);
                 if (calOpt) {
-                    const baseName = calOpt.textContent.split('·')[0].trim();
-                    calOpt.textContent = `${baseName} · Calibrated`;
+                    const baseName = calOpt.textContent.split(' (')[0].trim();
+                    calOpt.textContent = `${baseName} (calibrated)`;
                 }
                 let practice = document.getElementById('cal-practice-link');
                 if (!practice) {
@@ -738,7 +836,7 @@
                     document.querySelector('.calibration-view .hud-actions')?.appendChild(practice);
                 }
                 practice.href = `dashboard.php?page=workout&routine_id=${routineId}`;
-                practice.textContent = 'Practice this exercise →';
+                practice.textContent = 'Practice this exercise';
             } catch (err) {
                 showToast(err.message, true);
             }
@@ -746,22 +844,28 @@
     }
 
     /* Session history detail loader -------------------------------------- */
-    if (page === 'sessions') {
-        const sesSelect = document.getElementById('ses-select');
-        const loadSessionDetail = async (id) => {
+    if (page === 'progress') {
+        const sesList = document.getElementById('ses-list');
+        const detail = document.getElementById('ses-detail');
+        const showAll = document.getElementById('ses-show-all');
+        const STATUS_TEXT = { completed: 'Completed', stopped: 'Stopped early', fault: 'Sensor problem', incomplete_reboot: 'Ring restarted' };
+        const loadSessionDetail = async (id, open = false) => {
             if (!id) return;
+            sesList?.querySelectorAll('.history-item').forEach((b) => b.setAttribute('aria-pressed', b.dataset.sessionId === String(id) ? 'true' : 'false'));
             try {
                 const res = await apiGet('session_detail', { id });
                 const s = res.session;
-                document.getElementById('ses-status-badge').textContent = String(s.status || '').replace('_', ' ');
+                document.getElementById('ses-detail-title').textContent = s.routine_name_snapshot || 'Set details';
+                document.getElementById('ses-status-badge').textContent = STATUS_TEXT[s.status] || String(s.status || '');
+                if (open) detail?.classList.add('is-open');
 
                 const sumGrid = document.getElementById('ses-summary-grid');
                 if (sumGrid) {
                     sumGrid.innerHTML = `
                         <div class="session-kpi-box"><span>Participant</span><strong>${escapeHtml(s.participant_name_snapshot)}</strong></div>
                         <div class="session-kpi-box"><span>Repetitions</span><strong class="mono-num">${Number(s.completed_reps)} / ${Number(s.planned_reps)}</strong></div>
-                        <div class="session-kpi-box"><span>Valid Hold</span><strong class="mono-num">${(Number(s.valid_hold_ms) / 1000).toFixed(1)}s</strong></div>
-                        <div class="session-kpi-box"><span>Wall Time</span><strong class="mono-num">${(Number(s.elapsed_wall_ms) / 1000).toFixed(1)}s</strong></div>
+                        <div class="session-kpi-box"><span>Time held in range</span><strong class="mono-num">${(Number(s.valid_hold_ms) / 1000).toFixed(1)}s</strong></div>
+                        <div class="session-kpi-box"><span>Total time</span><strong class="mono-num">${(Number(s.elapsed_wall_ms) / 1000).toFixed(1)}s</strong></div>
                     `;
                 }
 
@@ -769,7 +873,7 @@
                 if (cGrid) {
                     const cc = s.cause_episode_counts || {};
                     cGrid.innerHTML = `
-                        <div class="session-kpi-box"><span>Squeeze episodes</span><strong class="mono-num">${Number(cc.squeeze || 0)}</strong></div>
+                        <div class="session-kpi-box"><span>Touch episodes</span><strong class="mono-num">${Number(cc.squeeze || 0)}</strong></div>
                         <div class="session-kpi-box"><span>Compression episodes</span><strong class="mono-num">${Number(cc.compression || 0)}</strong></div>
                         <div class="session-kpi-box"><span>Tilt episodes</span><strong class="mono-num">${Number(cc.tilt || 0)}</strong></div>
                         <div class="session-kpi-box"><span>Motor settling / faults</span><strong class="mono-num">${Number(s.motor_settling_count || 0)} / ${Number(cc.sensor_fault || 0)}</strong></div>
@@ -782,10 +886,10 @@
                     tList.innerHTML = events.length === 0
                         ? '<div class="timeline-row"><span>No detailed events logged for this session.</span></div>'
                         : events.map((ev) => {
-                            const causes = escapeHtml((ev.causes || []).join(', ') || 'none');
+                            const causes = escapeHtml((ev.causes || []).map(causeLabel).join(', ') || 'none');
                             return `<div class="timeline-row">
-                                <span>+${(Number(ev.elapsed_ms) / 1000).toFixed(1)}s · Rep ${Number(ev.rep_index)} · <strong>${escapeHtml(ev.event_type)}</strong> (${causes})</span>
-                                <span>FSR ${Number(ev.fsr_pct)}% · ${Number(ev.tof_mm)}mm · ${Number(ev.tilt_deg)}°</span>
+                                <span>+${(Number(ev.elapsed_ms) / 1000).toFixed(1)}s, rep ${Number(ev.rep_index)}: <strong>${escapeHtml(eventLabel(ev.event_type))}</strong>${causes !== 'none' ? ` (${causes})` : ''}</span>
+                                <span>Touch ${Number(ev.fsr_pct) >= 50 ? 'on' : 'off'}, ${Number(ev.tof_mm)} mm, tilt ${Number(ev.tilt_deg)}°</span>
                             </div>`;
                         }).join('');
                 }
@@ -794,8 +898,25 @@
             }
         };
 
-        sesSelect?.addEventListener('change', () => loadSessionDetail(sesSelect.value));
-        if (sesSelect?.value) loadSessionDetail(sesSelect.value);
+        sesList?.addEventListener('click', (ev) => {
+            const btn = ev.target.closest('.history-item');
+            if (btn) loadSessionDetail(btn.dataset.sessionId, true);
+        });
+        document.getElementById('ses-detail-close')?.addEventListener('click', () => detail?.classList.remove('is-open'));
+        showAll?.addEventListener('change', () => {
+            sesList?.querySelectorAll('li.is-interrupted').forEach((li) => { li.hidden = !showAll.checked; });
+        });
+        const first = sesList?.querySelector('li:not([hidden]) .history-item');
+        if (first) loadSessionDetail(first.dataset.sessionId, false);
+
+        document.getElementById('community-join-btn')?.addEventListener('click', async () => {
+            try {
+                await apiPost('set_community_visibility', { show: true });
+                window.location.href = 'dashboard.php?page=progress&tab=community';
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
     }
 
     /* Participants page -------------------------------------------------- */
@@ -839,7 +960,12 @@
         });
 
         document.getElementById('pt-archive-btn')?.addEventListener('click', async () => {
-            if (!window.confirm('Archive this participant profile?')) return;
+            const name = ptSel.options[ptSel.selectedIndex]?.textContent.trim() || 'this participant';
+            const ok = await confirmInline(document.getElementById('pt-archive-btn'), {
+                message: `Archive ${name}? Their past sessions stay in history.`,
+                confirmLabel: 'Archive participant',
+            });
+            if (!ok) return;
             try {
                 const res = await apiPost('archive_participant', { id: Number(ptSel.value) });
                 showToast(res.message);
@@ -942,8 +1068,194 @@
         });
     }
 
+    /* Form guide (Routines > Form guide) --------------------------------- */
+    const fgSelect = document.getElementById('fg-select');
+    fgSelect?.addEventListener('change', () => {
+        document.querySelectorAll('.fg-guide').forEach((g) => { g.hidden = g.dataset.guide !== fgSelect.value; });
+        const url = new URL(window.location.href);
+        url.searchParams.set('exercise', fgSelect.value);
+        window.history.replaceState(null, '', url);
+    });
+
+    /* Settings ------------------------------------------------------------ */
+    if (page === 'settings') {
+        const setNames = (name) => document.querySelectorAll('[data-profile-name]').forEach((el) => { el.textContent = name; });
+
+        // Profile: display name
+        const profileForm = document.getElementById('profile-form');
+        const nameInput = document.getElementById('pf-display-name');
+        const nameErr = document.getElementById('pf-display-error');
+        const NAME_RE = /^[\p{L}\p{N} .'\-_]{1,40}$/u;
+        const checkName = () => {
+            const v = nameInput.value.trim();
+            const bad = v !== '' && !NAME_RE.test(v);
+            nameErr.hidden = !bad;
+            nameErr.textContent = bad ? "Use letters, numbers, spaces, or . ' - _ (up to 40)." : '';
+            nameInput.setAttribute('aria-invalid', bad ? 'true' : 'false');
+            return !bad;
+        };
+        nameInput?.addEventListener('input', checkName);
+        profileForm?.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            if (!checkName()) { nameInput.focus(); return; }
+            try {
+                const res = await apiPost('update_profile', { display_name: nameInput.value.trim() });
+                setNames(res.name);
+                showToast(res.message);
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        // Avatar: crop to a square and resize to 256×256 in the browser before upload
+        const avatarInput = document.getElementById('avatar-input');
+        const avatarRemove = document.getElementById('avatar-remove');
+        const paintAvatars = (url) => {
+            document.querySelectorAll('.avatar-btn, #avatar-preview, .sheet-account').forEach((host) => {
+                const old = host.querySelector('.avatar');
+                if (!old) return;
+                let next;
+                if (url) {
+                    next = document.createElement('img');
+                    next.src = url;
+                    next.alt = '';
+                } else {
+                    next = document.createElement('span');
+                    next.setAttribute('aria-hidden', 'true');
+                    next.textContent = (document.querySelector('[data-profile-name]')?.textContent || '?').trim().charAt(0).toUpperCase();
+                    next.classList.add('avatar-initial');
+                }
+                old.classList.forEach((c) => { if (c !== 'avatar-initial') next.classList.add(c); });
+                old.replaceWith(next);
+            });
+        };
+        const toSquareBlob = (file) => new Promise((resolve, reject) => {
+            const img = new Image();
+            const url = URL.createObjectURL(file);
+            img.onload = () => {
+                const side = Math.min(img.naturalWidth, img.naturalHeight);
+                const canvas = document.createElement('canvas');
+                canvas.width = 256;
+                canvas.height = 256;
+                canvas.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 256, 256);
+                URL.revokeObjectURL(url);
+                canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Could not process that image.'))), 'image/webp', 0.85);
+            };
+            img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That file is not an image we can read.')); };
+            img.src = url;
+        });
+        avatarInput?.addEventListener('change', async () => {
+            const file = avatarInput.files?.[0];
+            if (!file) return;
+            if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { showToast('Use a JPG, PNG or WebP image.', true); return; }
+            if (file.size > 15 * 1024 * 1024) { showToast('That image is too large. Try a smaller photo.', true); return; }
+            const label = document.querySelector('label[for="avatar-input"]');
+            label?.setAttribute('aria-busy', 'true');
+            try {
+                const blob = await toSquareBlob(file);
+                const fd = new FormData();
+                fd.append('action', 'upload_avatar');
+                fd.append('csrf_token', csrfToken);
+                fd.append('avatar', blob, 'avatar.webp');
+                const res = await fetch(apiUrl, { method: 'POST', body: fd, credentials: 'same-origin', headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken } });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'Upload failed.');
+                paintAvatars(data.avatar_url);
+                if (avatarRemove) avatarRemove.hidden = false;
+                showToast(data.message);
+            } catch (err) {
+                showToast(err.message, true);
+            } finally {
+                label?.removeAttribute('aria-busy');
+                avatarInput.value = '';
+            }
+        });
+        avatarRemove?.addEventListener('click', async () => {
+            const ok = await confirmInline(avatarRemove, { message: 'Remove your profile picture?', confirmLabel: 'Remove picture' });
+            if (!ok) return;
+            try {
+                const res = await apiPost('delete_avatar');
+                paintAvatars(null);
+                avatarRemove.hidden = true;
+                showToast(res.message);
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        // Appearance: applies instantly, then saves
+        document.querySelectorAll('input[name="theme"]').forEach((radio) => {
+            radio.addEventListener('change', async () => {
+                const theme = radio.value;
+                if (theme === 'system') delete document.documentElement.dataset.theme;
+                else document.documentElement.dataset.theme = theme;
+                try {
+                    if (theme === 'system') localStorage.removeItem('fl-theme'); else localStorage.setItem('fl-theme', theme);
+                } catch (e) { /* storage may be blocked */ }
+                try {
+                    const res = await apiPost('set_theme', { theme });
+                    showToast(res.message);
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+            });
+        });
+
+        // Body details (private)
+        const bodyForm = document.getElementById('body-form');
+        const hIn = document.getElementById('bd-height');
+        const wIn = document.getElementById('bd-weight');
+        const bodyErr = document.getElementById('bd-error');
+        const bmiOut = document.getElementById('bmi-readout');
+        const bmiBand = (v) => (v < 18.5 ? 'underweight' : v < 25 ? 'healthy range' : v < 30 ? 'overweight' : 'obesity range');
+        const previewBmi = () => {
+            const h = Number(hIn.value);
+            const w = Number(wIn.value);
+            if (h >= 100 && h <= 250 && w >= 25 && w <= 300) {
+                const v = w / ((h / 100) ** 2);
+                bmiOut.textContent = `BMI ${v.toFixed(1)}, ${bmiBand(v)}. General info, not medical advice.`;
+            } else {
+                bmiOut.textContent = 'Enter both to see your BMI.';
+            }
+        };
+        hIn?.addEventListener('input', previewBmi);
+        wIn?.addEventListener('input', previewBmi);
+        const saveBody = async (height, weight) => {
+            bodyErr.hidden = true;
+            try {
+                const res = await apiPost('save_body_metrics', { height_cm: height, weight_kg: weight });
+                showToast(res.message);
+            } catch (err) {
+                bodyErr.textContent = err.message;
+                bodyErr.hidden = false;
+            }
+        };
+        bodyForm?.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            saveBody(hIn.value.trim(), wIn.value.trim());
+        });
+        document.getElementById('bd-clear')?.addEventListener('click', () => {
+            hIn.value = '';
+            wIn.value = '';
+            previewBmi();
+            saveBody('', '');
+        });
+
+        // Privacy: Community opt-in, saved on change
+        const communityToggle = document.getElementById('community-toggle');
+        communityToggle?.addEventListener('change', async () => {
+            try {
+                const res = await apiPost('set_community_visibility', { show: communityToggle.checked });
+                showToast(res.message);
+            } catch (err) {
+                communityToggle.checked = !communityToggle.checked;
+                showToast(err.message, true);
+            }
+        });
+    }
+
     /* Live background polling (Doherty Threshold) ------------------------ */
-    const pollIntervalMs = ['workout', 'calibration', 'device'].includes(page) ? 750 : 3000;
+    const pollIntervalMs = ['workout', 'calibration', 'device'].includes(page) ? 400 : 3000;
     let pollInFlight = false;
 
     setInterval(async () => {
