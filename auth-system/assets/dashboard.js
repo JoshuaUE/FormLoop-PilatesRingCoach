@@ -1,0 +1,920 @@
+(() => {
+    'use strict';
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const motion = reduceMotion ? 'auto' : 'smooth';
+
+    let bootstrap = { page: 'overview', csrfToken: '', apiUrl: 'api/app.php', state: {} };
+    const bootEl = document.getElementById('fl-bootstrap');
+    if (bootEl) {
+        try {
+            bootstrap = JSON.parse(bootEl.textContent || '{}');
+        } catch (_) {}
+    }
+
+    let appState = bootstrap.state || {};
+    const page = bootstrap.page || document.body.dataset.page || 'overview';
+    const csrfToken = bootstrap.csrfToken || '';
+    const apiUrl = bootstrap.apiUrl || 'api/app.php';
+
+    const escapeHtml = (val) => String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    /* Toast feedback (Law of Feedback) ----------------------------------- */
+    const toastRegion = document.getElementById('toast-region');
+    let toastTimer = null;
+
+    const showToast = (message, isError = false) => {
+        if (!toastRegion || !message) return;
+        toastRegion.textContent = message;
+        toastRegion.classList.toggle('is-error', Boolean(isError));
+        toastRegion.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            toastRegion.hidden = true;
+        }, 3400);
+    };
+
+    /* API helpers -------------------------------------------------------- */
+    const apiGet = async (action, params = {}) => {
+        const qs = new URLSearchParams({ action, ...params });
+        const res = await fetch(`${apiUrl}?${qs.toString()}`, {
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || 'Request failed');
+        }
+        return data;
+    };
+
+    const apiPost = async (action, payload = {}) => {
+        const res = await fetch(apiUrl, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-CSRF-Token': csrfToken,
+            },
+            credentials: 'same-origin',
+            body: JSON.stringify({ action, csrf_token: csrfToken, ...payload }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || 'Action failed');
+        }
+        return data;
+    };
+
+    /* Account menu ------------------------------------------------------- */
+    const accountTrigger = document.getElementById('account-trigger');
+    const accountPopover = document.getElementById('account-popover');
+    if (accountTrigger && accountPopover) {
+        let lastFocus = null;
+        const closeAccount = (restoreFocus = false) => {
+            if (accountPopover.hidden) return;
+            accountPopover.hidden = true;
+            accountTrigger.setAttribute('aria-expanded', 'false');
+            if (restoreFocus && lastFocus) lastFocus.focus();
+        };
+        const openAccount = () => {
+            lastFocus = document.activeElement;
+            accountPopover.hidden = false;
+            accountTrigger.setAttribute('aria-expanded', 'true');
+            const first = accountPopover.querySelector('a, button');
+            if (first) first.focus();
+        };
+        accountTrigger.addEventListener('click', () => (accountPopover.hidden ? openAccount() : closeAccount(true)));
+        document.addEventListener('click', (event) => {
+            if (!accountPopover.hidden && !accountPopover.contains(event.target) && !accountTrigger.contains(event.target)) {
+                closeAccount();
+            }
+        });
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && !accountPopover.hidden) {
+                event.preventDefault();
+                closeAccount(true);
+            }
+        });
+    }
+
+    /* More sheet (mobile) ------------------------------------------------ */
+    const sheet = document.getElementById('more-sheet');
+    if (sheet) {
+        let sheetTrigger = null;
+        const closeSheet = () => { if (sheet.open) sheet.close(); };
+        document.querySelectorAll('[data-open-sheet]').forEach((button) => {
+            button.addEventListener('click', () => {
+                sheetTrigger = button;
+                if (typeof sheet.showModal === 'function') sheet.showModal();
+                else sheet.setAttribute('open', '');
+            });
+        });
+        sheet.querySelectorAll('[data-close-sheet]').forEach((b) => b.addEventListener('click', closeSheet));
+        sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+        sheet.addEventListener('close', () => { if (sheetTrigger) sheetTrigger.focus(); sheetTrigger = null; });
+    }
+
+    /* Generic modals ----------------------------------------------------- */
+    document.querySelectorAll('dialog.modal-dialog').forEach((dlg) => {
+        dlg.querySelectorAll('[data-close-modal]').forEach((btn) => btn.addEventListener('click', () => dlg.close()));
+        dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    });
+
+    /* Tabs --------------------------------------------------------------- */
+    document.querySelectorAll('[role="tablist"]').forEach((tablist) => {
+        const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+        const activate = (tab) => {
+            tabs.forEach((item) => {
+                const selected = item === tab;
+                item.setAttribute('aria-selected', selected ? 'true' : 'false');
+                item.tabIndex = selected ? 0 : -1;
+                const panel = document.getElementById(item.getAttribute('aria-controls'));
+                if (panel) panel.hidden = !selected;
+            });
+            tab.focus();
+        };
+        tabs.forEach((tab, index) => {
+            tab.addEventListener('click', () => activate(tab));
+            tab.addEventListener('keydown', (event) => {
+                let next = null;
+                if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = tabs[(index + 1) % tabs.length];
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = tabs[(index - 1 + tabs.length) % tabs.length];
+                if (event.key === 'Home') next = tabs[0];
+                if (event.key === 'End') next = tabs[tabs.length - 1];
+                if (next) {
+                    event.preventDefault();
+                    activate(next);
+                }
+            });
+        });
+    });
+
+    /* Activity calendar (Overview) --------------------------------------- */
+    const calendar = document.querySelector('.calendar');
+    const dayDetail = document.getElementById('day-detail');
+    if (calendar) {
+        const days = Array.from(calendar.querySelectorAll('.day'));
+        const describe = (day) => {
+            const label = day.dataset.date || '';
+            const count = Number(day.dataset.sessions || 0);
+            const reps = Number(day.dataset.reps || 0);
+            if (count > 0) return `${label} · ${count} session${count === 1 ? '' : 's'} (${reps} reps)`;
+            return day.dataset.state === 'today' ? `${label} · Today · No sessions yet.` : `${label} · No sessions recorded.`;
+        };
+        const setCurrent = (day) => {
+            days.forEach((item) => { item.tabIndex = item === day ? 0 : -1; });
+            if (dayDetail) dayDetail.textContent = describe(day);
+        };
+        const move = (current, offset) => {
+            const next = days[days.indexOf(current) + offset];
+            if (!next || next.disabled) return;
+            setCurrent(next);
+            next.focus();
+        };
+        days.forEach((day) => {
+            day.addEventListener('focus', () => setCurrent(day));
+            day.addEventListener('click', () => setCurrent(day));
+            day.addEventListener('keydown', (event) => {
+                const offsets = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+                if (offsets[event.key]) { event.preventDefault(); move(day, offsets[event.key]); }
+            });
+        });
+    }
+
+    /* Overview mobile deck ----------------------------------------------- */
+    const deck = document.getElementById('overview-deck');
+    if (deck) {
+        const cards = Array.from(deck.querySelectorAll(':scope > .panel'));
+        const dots = Array.from(document.querySelectorAll('[data-deck-dot]'));
+        const prev = document.querySelector('[data-deck-prev]');
+        const next = document.querySelector('[data-deck-next]');
+        let frame = null;
+        const activeIndex = () => {
+            let best = 0; let dist = Infinity;
+            cards.forEach((c, i) => {
+                const d = Math.abs(c.offsetLeft - deck.offsetLeft - deck.scrollLeft);
+                if (d < dist) { dist = d; best = i; }
+            });
+            return best;
+        };
+        const syncDots = () => {
+            const idx = activeIndex();
+            dots.forEach((d, i) => {
+                d.classList.toggle('is-active', i === idx);
+                d.setAttribute('aria-pressed', i === idx ? 'true' : 'false');
+            });
+        };
+        const goTo = (idx) => {
+            const card = cards[Math.max(0, Math.min(cards.length - 1, idx))];
+            if (card) deck.scrollTo({ left: card.offsetLeft - deck.offsetLeft, behavior: motion });
+        };
+        prev?.addEventListener('click', () => goTo(activeIndex() - 1));
+        next?.addEventListener('click', () => goTo(activeIndex() + 1));
+        dots.forEach((d) => d.addEventListener('click', () => goTo(Number(d.dataset.deckDot) || 0)));
+        deck.addEventListener('scroll', () => {
+            if (!frame) frame = requestAnimationFrame(() => { frame = null; syncDots(); });
+        });
+        syncDots();
+    }
+
+    /* Participant switcher across pages ---------------------------------- */
+    document.querySelectorAll('[data-participant-switch]').forEach((sel) => {
+        sel.addEventListener('change', async () => {
+            try {
+                await apiPost('select_participant', { id: Number(sel.value) });
+                window.location.reload();
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+    });
+
+    /* Topbar & live telemetry renderer ----------------------------------- */
+    const setStatusPill = (el, status, text) => {
+        if (!el) return;
+        el.classList.remove('is-ok', 'is-warn', 'is-fault', 'is-neutral');
+        el.classList.add(status);
+        const span = el.querySelector('span:last-child');
+        if (span) span.textContent = text;
+    };
+
+    const renderLiveTelemetry = () => {
+        const dev = appState.primary_device;
+        const freshness = dev?.freshness || { status: 'offline', label: 'Not paired' };
+        const causes = dev?.live_causes || [];
+        const tofOk = dev ? ((dev.live_tof_ok === undefined ? true : Number(dev.live_tof_ok) === 1) && !causes.includes('tof_missing')) : true;
+        const imuOk = dev ? ((dev.live_imu_ok === undefined ? true : Number(dev.live_imu_ok) === 1) && !causes.includes('imu_missing')) : true;
+
+        const topChip = document.getElementById('topbar-ring-chip');
+        const topLbl = document.getElementById('topbar-ring-label');
+        if (topChip && topLbl) {
+            topChip.className = `ring-status-chip is-${freshness.status}`;
+            topLbl.textContent = freshness.label;
+        }
+
+        // Overview live sensors
+        const ovBadge = document.getElementById('ov-ring-status-pill');
+        if (ovBadge) {
+            ovBadge.className = `badge is-${freshness.status}`;
+            ovBadge.textContent = freshness.status === 'online' ? 'Live' : (freshness.status === 'stale' ? 'Stale' : 'Offline');
+        }
+        if (dev) {
+            const ovFsr = document.getElementById('ov-fsr');
+            const ovTof = document.getElementById('ov-tof');
+            const ovTilt = document.getElementById('ov-tilt');
+            const ovState = document.getElementById('ov-live-state');
+            if (ovFsr) ovFsr.textContent = `${Math.round(Number(dev.live_fsr_pct || 0))}%`;
+            if (ovTof) ovTof.textContent = tofOk ? `${Number(dev.live_tof_mm || 0)} mm` : '—';
+            if (ovTilt) ovTilt.textContent = imuOk ? `${Number(dev.live_tilt_deg || 0).toFixed(1)}°` : '—';
+            if (ovState) ovState.textContent = dev.live_state || 'IDLE';
+        }
+
+        // Workout HUD
+        if (page === 'workout') {
+            const routineSel = document.getElementById('wk-routine');
+            const selectedRoutine = (appState.routines || []).find((r) => String(r.id) === String(routineSel?.value)) || (appState.routines || [])[0];
+            const syncBadge = document.getElementById('wk-sync-badge');
+            const syncText = document.getElementById('wk-sync-text');
+            if (syncBadge && syncText) {
+                syncBadge.className = `badge is-${freshness.status}`;
+                syncText.textContent = dev ? freshness.label : 'No ring paired';
+            }
+
+            if (selectedRoutine) {
+                const fsrRange = document.getElementById('wk-fsr-range');
+                const tofRange = document.getElementById('wk-tof-range');
+                const imuRange = document.getElementById('wk-imu-range');
+                if (fsrRange) fsrRange.textContent = `Target ${selectedRoutine.fsr_min_pct}–${selectedRoutine.fsr_max_pct}%`;
+                if (tofRange) tofRange.textContent = `Target ${selectedRoutine.tof_min_mm}–${selectedRoutine.tof_max_mm} mm`;
+                if (imuRange) imuRange.textContent = `Limit ±${selectedRoutine.tilt_max_deg}°`;
+            }
+
+            const state = (dev?.live_state || 'IDLE').toUpperCase();
+            const isActive = ['READY', 'HOLDING', 'CORRECTING', 'RECOVERY'].includes(state);
+            const startBtn = document.getElementById('wk-start-btn');
+            const stopBtn = document.getElementById('wk-stop-btn');
+            if (startBtn && stopBtn) {
+                startBtn.hidden = isActive;
+                stopBtn.hidden = !isActive;
+            }
+
+            const statePill = document.getElementById('wk-state-pill');
+            const stateLbl = document.getElementById('wk-state-label');
+            if (statePill && stateLbl) {
+                stateLbl.textContent = state;
+                statePill.className = 'hud-state-pill ' + (
+                    state === 'HOLDING' ? 'is-holding' :
+                    state === 'CORRECTING' ? 'is-correcting' :
+                    state === 'FAULT' ? 'is-fault' : 'is-idle'
+                );
+            }
+
+            const holdSec = Number(dev?.live_hold_ms || 0) / 1000;
+            const targetSec = Number(dev?.live_target_hold_ms || ((selectedRoutine?.hold_seconds || 5) * 1000)) / 1000;
+            const timerEl = document.getElementById('wk-timer');
+            const targetEl = document.getElementById('wk-target');
+            const repEl = document.getElementById('wk-rep');
+            if (timerEl) timerEl.innerHTML = `${holdSec.toFixed(1)}<small>s</small>`;
+            if (targetEl) targetEl.textContent = `TARGET ${targetSec.toFixed(1)}s`;
+            if (repEl) {
+                const curRep = Number(dev?.live_rep || 0);
+                const maxRep = Number(dev?.live_target_reps || selectedRoutine?.reps || 5);
+                repEl.textContent = `Rep ${curRep} of ${maxRep}`;
+            }
+
+            const gauge = document.getElementById('wk-gauge-circle');
+            if (gauge) {
+                const circ = 427.25;
+                const pct = targetSec > 0 ? Math.max(0, Math.min(1, holdSec / targetSec)) : 0;
+                gauge.setAttribute('stroke-dashoffset', (circ * (1 - pct)).toFixed(1));
+            }
+
+            const fsrPct = Number(dev?.live_fsr_pct || 0);
+            const tofMm = Number(dev?.live_tof_mm || 0);
+            const tiltDeg = Number(dev?.live_tilt_deg || 0);
+
+            const fsrVal = document.getElementById('wk-fsr-val');
+            const fsrBar = document.getElementById('wk-fsr-bar');
+            const tofVal = document.getElementById('wk-tof-val');
+            const tofBar = document.getElementById('wk-tof-bar');
+            const imuVal = document.getElementById('wk-imu-val');
+            const imuBar = document.getElementById('wk-imu-bar');
+            if (fsrVal) fsrVal.textContent = `${Math.round(fsrPct)}%`;
+            if (fsrBar) fsrBar.style.width = `${Math.max(0, Math.min(100, fsrPct))}%`;
+            if (tofVal) tofVal.textContent = tofOk ? `${tofMm} mm` : '—';
+            if (tofBar) {
+                const compPct = (tofOk && tofMm > 0) ? Math.max(0, Math.min(100, ((320 - tofMm) / 180) * 100)) : 0;
+                tofBar.style.width = `${compPct}%`;
+            }
+            if (imuVal) imuVal.textContent = imuOk ? `${tiltDeg.toFixed(1)}°` : '—';
+            if (imuBar) {
+                const lim = Number(selectedRoutine?.tilt_max_deg || 15);
+                imuBar.style.width = imuOk ? `${Math.max(0, Math.min(100, (tiltDeg / lim) * 100))}%` : '0%';
+            }
+
+            const ellipse = document.getElementById('wk-ring-ellipse');
+            if (ellipse && tofOk && tofMm > 0) {
+                const rx = Math.max(28, Math.min(44, 42 - Math.max(0, 260 - tofMm) * 0.12));
+                ellipse.setAttribute('rx', rx.toFixed(1));
+            }
+
+            // Explicit non-color-only sensor status labels
+            const fsrSt = document.getElementById('wk-fsr-status');
+            const tofSt = document.getElementById('wk-tof-status');
+            const imuSt = document.getElementById('wk-imu-status');
+            const genericFault = causes.includes('sensor_fault') && tofOk && imuOk;
+            setStatusPill(
+                fsrSt,
+                genericFault ? 'is-fault' : (causes.includes('squeeze') ? 'is-warn' : (isActive ? 'is-ok' : 'is-neutral')),
+                genericFault ? 'Fault' : (causes.includes('squeeze') ? 'Adjust' : (isActive ? 'OK' : 'Ready'))
+            );
+            setStatusPill(
+                tofSt,
+                (!tofOk || genericFault) ? 'is-fault' : (causes.includes('compression') ? 'is-warn' : (isActive ? 'is-ok' : 'is-neutral')),
+                (!tofOk || genericFault) ? 'Fault' : (causes.includes('compression') ? 'Adjust' : (isActive ? 'OK' : 'Ready'))
+            );
+            setStatusPill(
+                imuSt,
+                (!imuOk || genericFault) ? 'is-fault' : (causes.includes('tilt') ? 'is-warn' : (isActive ? 'is-ok' : 'is-neutral')),
+                (!imuOk || genericFault) ? 'Fault' : (causes.includes('tilt') ? 'Tilt!' : (isActive ? 'OK' : 'Ready'))
+            );
+
+            const guidanceEl = document.getElementById('wk-guidance');
+            if (guidanceEl && dev && (isActive || ['COMPLETE', 'STOPPED', 'FAULT'].includes(state))) {
+                const msgByState = {
+                    READY: 'Squeeze into target range and hold steady to start timer...',
+                    HOLDING: 'In range — keep holding steady!',
+                    CORRECTING: `Paused — adjust ${causes.join(', ') || 'form'} to resume.`,
+                    RECOVERY: 'Rep complete! Release grip and recover for the next rep.',
+                    COMPLETE: 'Workout complete! Session uploaded to Session history.',
+                    STOPPED: 'Workout stopped. Partial session saved to Session history.',
+                    FAULT: 'Sensor fault detected on ring. Check Ultrasonic / IMU wiring.',
+                };
+                if (msgByState[state]) {
+                    guidanceEl.textContent = msgByState[state];
+                }
+            }
+        }
+
+        // Calibration live telemetry
+        if (page === 'calibration' && dev) {
+            const cFsr = document.getElementById('cal-live-fsr');
+            const cTof = document.getElementById('cal-live-tof');
+            const cAng = document.getElementById('cal-live-angle');
+            if (cFsr) cFsr.textContent = String(dev.live_fsr_raw || 0);
+            if (cTof) cTof.textContent = tofOk ? String(dev.live_tof_mm || 0) : '—';
+            if (cAng) cAng.textContent = imuOk ? `${Number(dev.live_pitch_deg || 0).toFixed(1)}° / ${Number(dev.live_roll_deg || 0).toFixed(1)}°` : 'Missing (0x68)';
+            const calEllipse = document.getElementById('cal-ellipse');
+            if (calEllipse && tofOk && dev.live_tof_mm > 0) {
+                const rx = Math.max(46, Math.min(72, 70 - Math.max(0, 270 - Number(dev.live_tof_mm)) * 0.2));
+                calEllipse.setAttribute('rx', rx.toFixed(1));
+            }
+        }
+
+        // Device page live telemetry
+        if (page === 'device' && dev) {
+            const dfBadge = document.getElementById('dev-freshness-badge');
+            const dfText = document.getElementById('dev-freshness-text');
+            if (dfBadge && dfText) {
+                dfBadge.className = `badge is-${freshness.status}`;
+                dfText.textContent = freshness.label;
+            }
+            const dFsr = document.getElementById('dev-fsr');
+            const dTof = document.getElementById('dev-tof');
+            const dImu = document.getElementById('dev-imu');
+            const dRp = document.getElementById('dev-rp');
+            const dSt = document.getElementById('dev-state');
+            const dAck = document.getElementById('dev-ack-routine');
+            const dFw = document.getElementById('dev-fw');
+            if (dFsr) dFsr.innerHTML = `${Number(dev.live_fsr_raw || 0)} <small>(${Math.round(Number(dev.live_fsr_pct || 0))}%)</small>`;
+            if (dTof) dTof.textContent = tofOk ? `${Number(dev.live_tof_mm || 0)} mm` : '—';
+            if (dImu) dImu.textContent = imuOk ? `${Number(dev.live_tilt_deg || 0).toFixed(1)}°` : '—';
+            if (dRp) dRp.textContent = imuOk ? `P ${Number(dev.live_pitch_deg || 0).toFixed(1)}° · R ${Number(dev.live_roll_deg || 0).toFixed(1)}°` : 'Missing (check 0x68)';
+            if (dSt) dSt.textContent = dev.live_state || 'IDLE';
+            if (dAck) dAck.textContent = dev.ack_routine_id ? `#${dev.ack_routine_id} v${dev.ack_routine_version}` : 'None yet';
+            if (dFw) dFw.textContent = dev.firmware_version || '1.0.0';
+        }
+    };
+
+    /* Workout actions ---------------------------------------------------- */
+    if (page === 'workout') {
+        const startBtn = document.getElementById('wk-start-btn');
+        const stopBtn = document.getElementById('wk-stop-btn');
+        const routineSel = document.getElementById('wk-routine');
+        const partSel = document.getElementById('wk-participant');
+
+        routineSel?.addEventListener('change', renderLiveTelemetry);
+
+        startBtn?.addEventListener('click', async () => {
+            try {
+                const res = await apiPost('queue_command', {
+                    command_type: 'start_workout',
+                    routine_id: Number(routineSel?.value || 0),
+                    participant_id: Number(partSel?.value || 0),
+                });
+                showToast(res.message);
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        stopBtn?.addEventListener('click', async () => {
+            try {
+                const res = await apiPost('queue_command', { command_type: 'stop_workout' });
+                showToast(res.message);
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+    }
+
+    /* Routines page ------------------------------------------------------ */
+    if (page === 'routines') {
+        const rtSelect = document.getElementById('rt-select');
+        const moreBtn = document.getElementById('rt-more-btn');
+        const moreMenu = document.getElementById('rt-more-menu');
+        const modal = document.getElementById('routine-modal');
+        const form = document.getElementById('routine-form');
+        const errBox = document.getElementById('rf-error');
+
+        const currentRoutine = () => (appState.routines || []).find((r) => String(r.id) === String(rtSelect?.value)) || (appState.routines || [])[0];
+
+        const renderRoutineCard = () => {
+            const r = currentRoutine();
+            if (!r) return;
+            document.getElementById('rt-title').textContent = r.name;
+            document.getElementById('rt-desc').textContent = r.description || 'Guided stationary Pilates ring squeeze.';
+            document.getElementById('rt-level-badge').textContent = r.level_label;
+            document.getElementById('rt-version-pill').textContent = `v${r.version}`;
+            document.getElementById('rt-cadence-hold').innerHTML = `Hold: <strong>${r.hold_seconds}s</strong>`;
+            document.getElementById('rt-cadence-reps').textContent = `${r.reps} repetitions`;
+            document.getElementById('rt-cadence-rest').innerHTML = `Recovery: <strong>${r.recovery_seconds}s</strong>`;
+            const pct = Math.round((Number(r.hold_seconds) / (Number(r.hold_seconds) + Number(r.recovery_seconds))) * 100);
+            document.getElementById('rt-cadence-bar').style.width = `${pct}%`;
+            document.getElementById('rt-fsr-val').textContent = `${r.fsr_min_pct}–${r.fsr_max_pct}%`;
+            document.getElementById('rt-tof-val').textContent = `${r.tof_min_mm}–${r.tof_max_mm} mm`;
+            document.getElementById('rt-tilt-val').textContent = `±${r.tilt_max_deg}°`;
+        };
+
+        rtSelect?.addEventListener('change', renderRoutineCard);
+        renderRoutineCard();
+
+        moreBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const open = moreMenu.hidden;
+            moreMenu.hidden = !open;
+            moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+        document.addEventListener('click', () => {
+            if (moreMenu && !moreMenu.hidden) {
+                moreMenu.hidden = true;
+                moreBtn?.setAttribute('aria-expanded', 'false');
+            }
+        });
+
+        const openRoutineModal = (routine = null) => {
+            errBox.hidden = true;
+            document.getElementById('rt-modal-title').textContent = routine ? 'Edit routine' : 'New routine';
+            document.getElementById('rf-id').value = routine ? String(routine.id) : '';
+            document.getElementById('rf-name').value = routine ? routine.name : '';
+            document.getElementById('rf-level').value = routine ? routine.level_label : 'Beginner';
+            document.getElementById('rf-desc').value = routine ? (routine.description || '') : '';
+            document.getElementById('rf-reps').value = routine ? routine.reps : 5;
+            document.getElementById('rf-hold').value = routine ? routine.hold_seconds : 5;
+            document.getElementById('rf-rest').value = routine ? routine.recovery_seconds : 4;
+            document.getElementById('rf-fsr-min').value = routine ? routine.fsr_min_pct : 25;
+            document.getElementById('rf-fsr-max').value = routine ? routine.fsr_max_pct : 85;
+            document.getElementById('rf-tof-min').value = routine ? routine.tof_min_mm : 165;
+            document.getElementById('rf-tof-max').value = routine ? routine.tof_max_mm : 245;
+            document.getElementById('rf-tilt').value = routine ? routine.tilt_max_deg : 15;
+            modal.showModal();
+        };
+
+        document.getElementById('rt-new-btn')?.addEventListener('click', () => openRoutineModal(null));
+        document.getElementById('rt-edit-btn')?.addEventListener('click', () => openRoutineModal(currentRoutine()));
+        document.getElementById('rt-edit-inline-btn')?.addEventListener('click', () => openRoutineModal(currentRoutine()));
+
+        form?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            errBox.hidden = true;
+            const id = document.getElementById('rf-id').value;
+            const payload = {
+                id: id ? Number(id) : undefined,
+                name: document.getElementById('rf-name').value.trim(),
+                level_label: document.getElementById('rf-level').value,
+                description: document.getElementById('rf-desc').value.trim(),
+                reps: Number(document.getElementById('rf-reps').value),
+                hold_seconds: Number(document.getElementById('rf-hold').value),
+                recovery_seconds: Number(document.getElementById('rf-rest').value),
+                fsr_min_pct: Number(document.getElementById('rf-fsr-min').value),
+                fsr_max_pct: Number(document.getElementById('rf-fsr-max').value),
+                tof_min_mm: Number(document.getElementById('rf-tof-min').value),
+                tof_max_mm: Number(document.getElementById('rf-tof-max').value),
+                tilt_max_deg: Number(document.getElementById('rf-tilt').value),
+            };
+            try {
+                const res = await apiPost(id ? 'update_routine' : 'create_routine', payload);
+                showToast(res.message);
+                modal.close();
+                window.location.reload();
+            } catch (err) {
+                errBox.textContent = err.message;
+                errBox.hidden = false;
+            }
+        });
+
+        document.getElementById('rt-delete-btn')?.addEventListener('click', async () => {
+            const r = currentRoutine();
+            if (!r) return;
+            if (!window.confirm(`Delete or archive "${r.name}"? Past session snapshots are always preserved.`)) return;
+            try {
+                const res = await apiPost('delete_routine', { id: Number(r.id) });
+                showToast(res.message);
+                window.location.reload();
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        const sendRoutine = async (andStart) => {
+            const r = currentRoutine();
+            if (!r) return;
+            try {
+                const res = await apiPost('queue_command', {
+                    command_type: andStart ? 'start_workout' : 'apply_routine',
+                    routine_id: Number(r.id),
+                    participant_id: Number(appState.active_participant?.id || 0),
+                });
+                showToast(res.message);
+                if (andStart) window.location.href = 'dashboard.php?page=workout';
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        };
+
+        document.getElementById('rt-sync-btn')?.addEventListener('click', () => sendRoutine(false));
+        document.getElementById('rt-send-start-btn')?.addEventListener('click', () => sendRoutine(true));
+    }
+
+    /* Calibration 3-step wizard ------------------------------------------ */
+    if (page === 'calibration') {
+        const steps = Array.from(document.querySelectorAll('[data-cal-step]'));
+        const panes = [1, 2, 3].map((n) => document.getElementById(`cal-pane-${n}`));
+        const goStep = (n) => {
+            steps.forEach((s, i) => {
+                s.classList.toggle('is-active', i + 1 === n);
+                s.classList.toggle('is-done', i + 1 < n);
+            });
+            panes.forEach((p, i) => { if (p) p.hidden = (i + 1 !== n); });
+            if (n === 3) syncCalSummary();
+        };
+
+        const syncCalSummary = () => {
+            const rest = document.getElementById('cal-in-rest')?.value || '10';
+            const comfort = document.getElementById('cal-in-comfort')?.value || '1600';
+            const relaxed = document.getElementById('cal-in-relaxed')?.value || '280';
+            const comp = document.getElementById('cal-in-compressed')?.value || '205';
+            const pitch = document.getElementById('cal-in-pitch')?.value || '0.0';
+            const roll = document.getElementById('cal-in-roll')?.value || '0.0';
+            const fsrEl = document.getElementById('cal-sum-fsr');
+            const tofEl = document.getElementById('cal-sum-tof');
+            const angEl = document.getElementById('cal-sum-ang');
+            if (fsrEl) fsrEl.textContent = `${rest} → ${comfort}`;
+            if (tofEl) tofEl.textContent = `${relaxed} → ${comp}`;
+            if (angEl) angEl.textContent = `${pitch}° / ${roll}°`;
+        };
+
+        const manualToggle = document.getElementById('cal-toggle-manual');
+        const manualBox = document.getElementById('cal-manual-fields');
+        manualToggle?.addEventListener('click', () => {
+            if (!manualBox) return;
+            const willOpen = manualBox.hidden;
+            manualBox.hidden = !willOpen;
+            manualToggle.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+            manualToggle.textContent = willOpen ? 'Hide manual numbers' : 'Edit numbers manually';
+        });
+
+        ['cal-in-rest', 'cal-in-comfort', 'cal-in-relaxed', 'cal-in-compressed', 'cal-in-pitch'].forEach((id) => {
+            document.getElementById(id)?.addEventListener('input', syncCalSummary);
+        });
+
+        document.getElementById('cal-next-1')?.addEventListener('click', () => goStep(2));
+        document.getElementById('cal-prev-2')?.addEventListener('click', () => goStep(1));
+        document.getElementById('cal-next-2')?.addEventListener('click', () => goStep(3));
+        document.getElementById('cal-prev-3')?.addEventListener('click', () => goStep(2));
+
+        document.getElementById('cal-capture-1')?.addEventListener('click', () => {
+            const dev = appState.primary_device;
+            if (!dev || dev.freshness?.status !== 'online') {
+                showToast('Ring is offline. Connect over Wi-Fi or adjust values manually in Step 3.', true);
+                return;
+            }
+            document.getElementById('cal-in-rest').value = dev.live_fsr_raw;
+            document.getElementById('cal-in-relaxed').value = dev.live_tof_mm;
+            document.getElementById('cal-in-pitch').value = dev.live_pitch_deg;
+            document.getElementById('cal-in-roll').value = dev.live_roll_deg;
+            document.getElementById('cal-val-rest').textContent = dev.live_fsr_raw;
+            document.getElementById('cal-val-relaxed').textContent = dev.live_tof_mm;
+            document.getElementById('cal-val-ref').textContent = `${dev.live_pitch_deg}° / ${dev.live_roll_deg}°`;
+            showToast('Captured relaxed baseline from ring.');
+        });
+
+        document.getElementById('cal-capture-2')?.addEventListener('click', () => {
+            const dev = appState.primary_device;
+            if (!dev || dev.freshness?.status !== 'online') {
+                showToast('Ring is offline. Connect over Wi-Fi or adjust values manually in Step 3.', true);
+                return;
+            }
+            document.getElementById('cal-in-comfort').value = dev.live_fsr_raw;
+            document.getElementById('cal-in-compressed').value = dev.live_tof_mm;
+            document.getElementById('cal-val-comfort').textContent = dev.live_fsr_raw;
+            document.getElementById('cal-val-compressed').textContent = dev.live_tof_mm;
+            showToast('Captured comfortable squeeze from ring.');
+        });
+
+        document.getElementById('cal-save-btn')?.addEventListener('click', async () => {
+            try {
+                const res = await apiPost('save_calibration', {
+                    participant_id: Number(document.getElementById('cal-participant')?.value || 0),
+                    device_id: appState.primary_device ? Number(appState.primary_device.id) : null,
+                    mounting_version: document.getElementById('cal-in-mount').value.trim() || 'v1',
+                    fsr_rest_raw: Number(document.getElementById('cal-in-rest').value),
+                    fsr_comfort_raw: Number(document.getElementById('cal-in-comfort').value),
+                    tof_relaxed_mm: Number(document.getElementById('cal-in-relaxed').value),
+                    tof_compressed_mm: Number(document.getElementById('cal-in-compressed').value),
+                    ref_pitch_deg: Number(document.getElementById('cal-in-pitch').value),
+                    ref_roll_deg: Number(document.getElementById('cal-in-roll').value),
+                });
+                showToast(res.message);
+                document.getElementById('cal-active-ver').textContent = `Active v${res.version}`;
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+    }
+
+    /* Session history detail loader -------------------------------------- */
+    if (page === 'sessions') {
+        const sesSelect = document.getElementById('ses-select');
+        const loadSessionDetail = async (id) => {
+            if (!id) return;
+            try {
+                const res = await apiGet('session_detail', { id });
+                const s = res.session;
+                document.getElementById('ses-status-badge').textContent = String(s.status || '').replace('_', ' ');
+
+                const sumGrid = document.getElementById('ses-summary-grid');
+                if (sumGrid) {
+                    sumGrid.innerHTML = `
+                        <div class="session-kpi-box"><span>Participant</span><strong>${escapeHtml(s.participant_name_snapshot)}</strong></div>
+                        <div class="session-kpi-box"><span>Repetitions</span><strong class="mono-num">${Number(s.completed_reps)} / ${Number(s.planned_reps)}</strong></div>
+                        <div class="session-kpi-box"><span>Valid Hold</span><strong class="mono-num">${(Number(s.valid_hold_ms) / 1000).toFixed(1)}s</strong></div>
+                        <div class="session-kpi-box"><span>Wall Time</span><strong class="mono-num">${(Number(s.elapsed_wall_ms) / 1000).toFixed(1)}s</strong></div>
+                    `;
+                }
+
+                const cGrid = document.getElementById('ses-causes-grid');
+                if (cGrid) {
+                    const cc = s.cause_episode_counts || {};
+                    cGrid.innerHTML = `
+                        <div class="session-kpi-box"><span>Squeeze episodes</span><strong class="mono-num">${Number(cc.squeeze || 0)}</strong></div>
+                        <div class="session-kpi-box"><span>Compression episodes</span><strong class="mono-num">${Number(cc.compression || 0)}</strong></div>
+                        <div class="session-kpi-box"><span>Tilt episodes</span><strong class="mono-num">${Number(cc.tilt || 0)}</strong></div>
+                        <div class="session-kpi-box"><span>Motor settling / faults</span><strong class="mono-num">${Number(s.motor_settling_count || 0)} / ${Number(cc.sensor_fault || 0)}</strong></div>
+                    `;
+                }
+
+                const tList = document.getElementById('ses-timeline-list');
+                if (tList) {
+                    const events = s.events || [];
+                    tList.innerHTML = events.length === 0
+                        ? '<div class="timeline-row"><span>No detailed events logged for this session.</span></div>'
+                        : events.map((ev) => {
+                            const causes = escapeHtml((ev.causes || []).join(', ') || 'none');
+                            return `<div class="timeline-row">
+                                <span>+${(Number(ev.elapsed_ms) / 1000).toFixed(1)}s · Rep ${Number(ev.rep_index)} · <strong>${escapeHtml(ev.event_type)}</strong> (${causes})</span>
+                                <span>FSR ${Number(ev.fsr_pct)}% · ${Number(ev.tof_mm)}mm · ${Number(ev.tilt_deg)}°</span>
+                            </div>`;
+                        }).join('');
+                }
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        };
+
+        sesSelect?.addEventListener('change', () => loadSessionDetail(sesSelect.value));
+        if (sesSelect?.value) loadSessionDetail(sesSelect.value);
+    }
+
+    /* Participants page -------------------------------------------------- */
+    if (page === 'participants') {
+        const ptSel = document.getElementById('pt-select');
+        const modal = document.getElementById('participant-modal');
+        const form = document.getElementById('participant-form');
+        const errBox = document.getElementById('pf-error');
+
+        document.getElementById('pt-new-btn')?.addEventListener('click', () => {
+            errBox.hidden = true;
+            form.reset();
+            modal.showModal();
+        });
+
+        form?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            errBox.hidden = true;
+            try {
+                const res = await apiPost('create_participant', {
+                    display_name: document.getElementById('pf-name').value.trim(),
+                    notes: document.getElementById('pf-notes').value.trim(),
+                });
+                showToast(res.message);
+                modal.close();
+                window.location.reload();
+            } catch (err) {
+                errBox.textContent = err.message;
+                errBox.hidden = false;
+            }
+        });
+
+        document.getElementById('pt-activate-btn')?.addEventListener('click', async () => {
+            try {
+                const res = await apiPost('select_participant', { id: Number(ptSel.value) });
+                showToast(res.message);
+                window.location.reload();
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        document.getElementById('pt-archive-btn')?.addEventListener('click', async () => {
+            if (!window.confirm('Archive this participant profile?')) return;
+            try {
+                const res = await apiPost('archive_participant', { id: Number(ptSel.value) });
+                showToast(res.message);
+                window.location.reload();
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+    }
+
+    /* Device pairing & motor test ---------------------------------------- */
+    if (page === 'device') {
+        const modal = document.getElementById('device-modal');
+        const form = document.getElementById('device-form');
+        const errBox = document.getElementById('df-error');
+        const tokenBox = document.getElementById('df-token-box');
+        const snippetEl = document.getElementById('df-config-snippet');
+        let pairedJustNow = false;
+
+        document.getElementById('dev-pair-btn')?.addEventListener('click', () => {
+            errBox.hidden = true;
+            tokenBox.hidden = true;
+            pairedJustNow = false;
+            modal.showModal();
+        });
+
+        modal?.addEventListener('close', () => {
+            if (pairedJustNow) window.location.reload();
+        });
+
+        form?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            errBox.hidden = true;
+            try {
+                const res = await apiPost('register_device', {
+                    name: document.getElementById('df-name').value.trim(),
+                    device_uid: document.getElementById('df-uid').value.trim(),
+                });
+                const baseDir = window.location.pathname.replace(/\/dashboard\.php$/, '');
+                const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+                const origin = (isLoopback && bootstrap.lanHost)
+                    ? `${window.location.protocol}//${bootstrap.lanHost}`
+                    : window.location.origin;
+                const serverUrl = `${origin}${baseDir}/api/device.php`;
+                const portSuffix = window.location.port ? `:${window.location.port}` : '';
+                const cfg = [
+                    'WIFI_SSID = "YOUR_WIFI_SSID"',
+                    'WIFI_PASSWORD = "YOUR_WIFI_PASSWORD"',
+                    'WIFI_BACKUP_NETWORKS = []',
+                    `# If using laptop Hotspot, replace host with 10.42.0.1${portSuffix}`,
+                    `SERVER_URL = "${serverUrl}"`,
+                    `DEVICE_UID = "${res.device_uid}"`,
+                    `DEVICE_TOKEN = "${res.plain_token}"`,
+                    '',
+                    '# AI-Thinker ESP32-CAM v03 pin map & low-power defaults',
+                    'PIN_SDA = 14',
+                    'PIN_SCL = 15',
+                    'PIN_US_TRIG = 4',
+                    'PIN_US_ECHO = 2',
+                    'PIN_FSR = 12',
+                    'PIN_MOTOR = 13',
+                    'PIN_RED_LED = 33',
+                    'LOW_POWER_MODE = True',
+                ].join('\n');
+                snippetEl.textContent = cfg;
+                tokenBox.hidden = false;
+                pairedJustNow = true;
+                showToast(res.message);
+            } catch (err) {
+                errBox.textContent = err.message;
+                errBox.hidden = false;
+            }
+        });
+
+        document.getElementById('df-copy-btn')?.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(snippetEl.textContent || '');
+                showToast('Copied config.py to clipboard.');
+            } catch (_) {
+                showToast('Select and copy the snippet manually.', true);
+            }
+        });
+
+        document.getElementById('dev-motor-btn')?.addEventListener('click', async () => {
+            try {
+                const res = await apiPost('queue_command', { command_type: 'test_motor' });
+                showToast(res.message);
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+
+        document.getElementById('dev-motor-probe-btn')?.addEventListener('click', async () => {
+            try {
+                const res = await apiPost('queue_command', { command_type: 'motor_probe' });
+                showToast(res.message);
+            } catch (err) {
+                showToast(err.message, true);
+            }
+        });
+    }
+
+    /* Live background polling (Doherty Threshold) ------------------------ */
+    const pollIntervalMs = ['workout', 'calibration', 'device'].includes(page) ? 750 : 3000;
+    let pollInFlight = false;
+
+    setInterval(async () => {
+        if (document.hidden || pollInFlight) return;
+        pollInFlight = true;
+        try {
+            const res = await apiGet('state');
+            if (res.data) {
+                appState = res.data;
+                renderLiveTelemetry();
+            }
+        } catch (_) {
+            // Keep UI quiet during transient polling errors
+        } finally {
+            pollInFlight = false;
+        }
+    }, pollIntervalMs);
+
+    renderLiveTelemetry();
+})();

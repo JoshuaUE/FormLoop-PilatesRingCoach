@@ -4,8 +4,10 @@ declare(strict_types=1);
 require_once __DIR__ . '/includes/session.php';
 require_once __DIR__ . '/includes/helpers.php';
 require_once __DIR__ . '/config/db.php';
+require_once __DIR__ . '/includes/auth.php';
 
-$errors = [];
+$formErrors = [];
+$fieldErrors = [];
 $message = null;
 $username = '';
 $genericMessage = 'If that username is registered, a reset code has been sent to the simulated inbox.';
@@ -14,9 +16,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $username = trim((string) ($_POST['username'] ?? ''));
 
     if (!verify_csrf_token($_POST['csrf_token'] ?? null)) {
-        $errors[] = 'Your session token is invalid. Please try again.';
+        $formErrors[] = 'Your session token is invalid. Please try again.';
     } elseif ($username === '') {
-        $errors[] = 'Username is required.';
+        $fieldErrors['username'] = 'Enter your username.';
     } else {
         $pdo = null;
         try {
@@ -60,40 +62,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 }
+
+auth_start(
+    'Forgot password',
+    'Reset your password',
+    'Enter your username to request a one-time code.',
+    'Small steps<br>lead back.',
+    'A one-time code keeps your practice and your account in safe hands.'
+);
 ?>
-<!doctype html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Forgot Password | Auth System</title>
-    <link rel="stylesheet" href="assets/style.css">
-</head>
-<body>
-<main class="auth-card">
-    <div class="brand">AUTH SYSTEM</div>
-    <h1>Reset your password</h1>
-    <p class="intro">Enter your username to request a one-time code.</p>
+        <?php if ($message !== null): ?>
+            <div class="auth-note" role="status">
+                <?= icon('check', 'icon-sm') ?>
+                <span><?= e($message) ?></span>
+            </div>
+        <?php endif; ?>
 
-    <?php if ($message !== null): ?>
-        <div class="message success" role="status"><?= e($message) ?></div>
-    <?php endif; ?>
-    <?php foreach ($errors as $error): ?>
-        <div class="message error" role="alert"><?= e($error) ?></div>
-    <?php endforeach; ?>
+        <?php auth_error_summary($formErrors, $fieldErrors); ?>
 
-    <form method="post" action="forgot_password.php">
-        <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-        <label for="username">Username</label>
-        <input id="username" name="username" type="text" value="<?= e($username) ?>" maxlength="50" autocomplete="username" required>
-        <button type="submit">Send reset code</button>
-    </form>
+        <form class="auth-form" method="post" action="forgot_password.php" novalidate>
+            <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
 
-    <div class="link-stack">
-        <a href="simulated_inbox.php">Open simulated inbox</a>
-        <a href="reset_password.php">I have a reset code</a>
-        <a href="login.php">Back to login</a>
-    </div>
-</main>
-</body>
-</html>
+            <div class="field">
+                <label for="username">Username</label>
+                <input id="username" name="username" type="text" value="<?= e($username) ?>" required
+                       maxlength="50" autocomplete="username" spellcheck="false"
+                       data-required-message="Enter your username."
+                       <?= isset($fieldErrors['username']) ? 'aria-invalid="true" aria-describedby="username-error"' : '' ?>>
+                <?php if (isset($fieldErrors['username'])): ?>
+                    <p class="field-error" id="username-error"><?= icon('alert', 'icon-sm') ?> <?= e($fieldErrors['username']) ?></p>
+                <?php endif; ?>
+            </div>
+
+            <button class="btn btn-primary auth-submit" type="submit">Send reset code</button>
+        </form>
+
+        <div class="auth-links">
+            <a href="simulated_inbox.php">Open simulated inbox</a>
+            <a href="reset_password.php">I have a reset code</a>
+            <a href="login.php">Back to log in</a>
+        </div>
+<?php
+auth_end();
