@@ -12,20 +12,6 @@ function ensure_formloop_schema(PDO $pdo): void
         return;
     }
 
-    $check = $pdo->query("SHOW TABLES LIKE 'session_events'");
-    if ($check !== false && $check->fetchColumn() !== false) {
-        $colCheck = $pdo->query("SHOW COLUMNS FROM devices LIKE 'live_imu_ok'");
-        if ($colCheck !== false && $colCheck->fetchColumn() === false) {
-            $pdo->exec(
-                'ALTER TABLE devices
-                 ADD COLUMN live_tof_ok TINYINT(1) NOT NULL DEFAULT 1 AFTER live_tof_mm,
-                 ADD COLUMN live_imu_ok TINYINT(1) NOT NULL DEFAULT 1 AFTER live_tilt_deg'
-            );
-        }
-        $done = true;
-        return;
-    }
-
     $ddl = [
         "CREATE TABLE IF NOT EXISTS participants (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -45,6 +31,8 @@ function ensure_formloop_schema(PDO $pdo): void
             user_id INT NOT NULL,
             device_uid VARCHAR(64) NOT NULL,
             name VARCHAR(80) NOT NULL,
+            is_default_ring TINYINT(1) NOT NULL DEFAULT 0,
+            active_user_id INT NULL,
             api_token_hash CHAR(64) NOT NULL,
             token_prefix VARCHAR(16) NOT NULL,
             firmware_version VARCHAR(32) NOT NULL DEFAULT '1.0.0',
@@ -81,6 +69,7 @@ function ensure_formloop_schema(PDO $pdo): void
             user_id INT NOT NULL,
             participant_id INT NOT NULL,
             device_id INT NULL,
+            routine_id INT NULL,
             mounting_version VARCHAR(32) NOT NULL DEFAULT 'v1',
             fsr_rest_raw INT NOT NULL DEFAULT 10,
             fsr_comfort_raw INT NOT NULL DEFAULT 1600,
@@ -97,13 +86,16 @@ function ensure_formloop_schema(PDO $pdo): void
                 FOREIGN KEY (participant_id) REFERENCES participants (id) ON DELETE CASCADE,
             CONSTRAINT fk_calibrations_device
                 FOREIGN KEY (device_id) REFERENCES devices (id) ON DELETE SET NULL,
-            INDEX idx_calibrations_participant (participant_id, is_active)
+            INDEX idx_calibrations_participant_routine (participant_id, routine_id, is_active)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
         "CREATE TABLE IF NOT EXISTS routines (
             id INT AUTO_INCREMENT PRIMARY KEY,
             user_id INT NOT NULL,
             name VARCHAR(80) NOT NULL,
+            exercise_key VARCHAR(40) NULL,
+            body_zone VARCHAR(32) NOT NULL DEFAULT 'Hands',
+            posture_cue VARCHAR(160) NOT NULL DEFAULT '',
             level_label VARCHAR(24) NOT NULL DEFAULT 'Beginner',
             description VARCHAR(255) NOT NULL DEFAULT '',
             reps INT NOT NULL DEFAULT 5,
@@ -197,10 +189,59 @@ function ensure_formloop_schema(PDO $pdo): void
             UNIQUE KEY uq_session_event (session_id, client_event_id),
             INDEX idx_session_events_session (session_id, seq)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS user_devices (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            user_id INT NOT NULL,
+            device_id INT NOT NULL,
+            is_default TINYINT(1) NOT NULL DEFAULT 1,
+            last_selected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_user_device (user_id, device_id),
+            CONSTRAINT fk_ud_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+            CONSTRAINT fk_ud_device FOREIGN KEY (device_id) REFERENCES devices (id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     ];
 
     foreach ($ddl as $sql) {
         $pdo->exec($sql);
+    }
+
+    $columnExists = static function (PDO $pdo, string $table, string $column): bool {
+        $stmt = $pdo->prepare("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+                               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?");
+        $stmt->execute([$table, $column]);
+        return (int) $stmt->fetchColumn() > 0;
+    };
+    $indexExists = static function (PDO $pdo, string $table, string $index): bool {
+        $stmt = $pdo->prepare("SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS
+                               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?");
+        $stmt->execute([$table, $index]);
+        return (int) $stmt->fetchColumn() > 0;
+    };
+
+    foreach ([
+        ['devices', 'is_default_ring', 'ADD COLUMN is_default_ring TINYINT(1) NOT NULL DEFAULT 0 AFTER name'],
+        ['devices', 'active_user_id', 'ADD COLUMN active_user_id INT NULL AFTER is_default_ring'],
+        ['routines', 'exercise_key', 'ADD COLUMN exercise_key VARCHAR(40) NULL AFTER name'],
+        ['routines', 'body_zone', "ADD COLUMN body_zone VARCHAR(32) NOT NULL DEFAULT 'Hands' AFTER exercise_key"],
+        ['routines', 'posture_cue', "ADD COLUMN posture_cue VARCHAR(160) NOT NULL DEFAULT '' AFTER body_zone"],
+        ['calibrations', 'routine_id', 'ADD COLUMN routine_id INT NULL AFTER device_id'],
+        ['devices', 'live_tof_ok', 'ADD COLUMN live_tof_ok TINYINT(1) NOT NULL DEFAULT 1 AFTER live_tof_mm'],
+        ['devices', 'live_imu_ok', 'ADD COLUMN live_imu_ok TINYINT(1) NOT NULL DEFAULT 1 AFTER live_tilt_deg'],
+    ] as [$table, $column, $alter]) {
+        if (!$columnExists($pdo, $table, $column)) {
+            $pdo->exec("ALTER TABLE {$table} {$alter}");
+        }
+    }
+
+    if ($indexExists($pdo, 'devices', 'uq_devices_token_hash')) {
+        $pdo->exec('ALTER TABLE devices DROP INDEX uq_devices_token_hash');
+    }
+    if (!$indexExists($pdo, 'calibrations', 'idx_calibrations_participant_routine')) {
+        $pdo->exec('ALTER TABLE calibrations ADD INDEX idx_calibrations_participant_routine (participant_id, routine_id, is_active)');
+    }
+    if (!$indexExists($pdo, 'routines', 'uq_routines_user_exercise_key')) {
+        $pdo->exec('ALTER TABLE routines ADD UNIQUE INDEX uq_routines_user_exercise_key (user_id, exercise_key)');
     }
 
     $done = true;

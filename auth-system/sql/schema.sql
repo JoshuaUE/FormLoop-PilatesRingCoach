@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS devices (
     user_id INT NOT NULL,
     device_uid VARCHAR(64) NOT NULL,
     name VARCHAR(80) NOT NULL,
+    is_default_ring TINYINT(1) NOT NULL DEFAULT 0,
+    active_user_id INT NULL,
     api_token_hash CHAR(64) NOT NULL,
     token_prefix VARCHAR(16) NOT NULL,
     firmware_version VARCHAR(32) NOT NULL DEFAULT '1.0.0',
@@ -69,9 +71,20 @@ CREATE TABLE IF NOT EXISTS devices (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_devices_user
         FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
-    UNIQUE KEY uq_devices_token_hash (api_token_hash),
     UNIQUE KEY uq_devices_user_uid (user_id, device_uid),
+    INDEX idx_devices_token_hash (api_token_hash),
     INDEX idx_devices_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS user_devices (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    device_id INT NOT NULL,
+    is_default TINYINT(1) NOT NULL DEFAULT 1,
+    last_selected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_user_device (user_id, device_id),
+    CONSTRAINT fk_ud_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    CONSTRAINT fk_ud_device FOREIGN KEY (device_id) REFERENCES devices (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS calibrations (
@@ -79,6 +92,7 @@ CREATE TABLE IF NOT EXISTS calibrations (
     user_id INT NOT NULL,
     participant_id INT NOT NULL,
     device_id INT NULL,
+    routine_id INT NULL,
     mounting_version VARCHAR(32) NOT NULL DEFAULT 'v1',
     fsr_rest_raw INT NOT NULL DEFAULT 10,
     fsr_comfort_raw INT NOT NULL DEFAULT 1600,
@@ -95,13 +109,16 @@ CREATE TABLE IF NOT EXISTS calibrations (
         FOREIGN KEY (participant_id) REFERENCES participants (id) ON DELETE CASCADE,
     CONSTRAINT fk_calibrations_device
         FOREIGN KEY (device_id) REFERENCES devices (id) ON DELETE SET NULL,
-    INDEX idx_calibrations_participant (participant_id, is_active)
+    INDEX idx_calibrations_participant_routine (participant_id, routine_id, is_active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS routines (
     id INT AUTO_INCREMENT PRIMARY KEY,
     user_id INT NOT NULL,
     name VARCHAR(80) NOT NULL,
+    exercise_key VARCHAR(40) NULL,
+    body_zone VARCHAR(32) NOT NULL DEFAULT 'Hands',
+    posture_cue VARCHAR(160) NOT NULL DEFAULT '',
     level_label VARCHAR(24) NOT NULL DEFAULT 'Beginner',
     description VARCHAR(255) NOT NULL DEFAULT '',
     reps INT NOT NULL DEFAULT 5,
@@ -118,6 +135,7 @@ CREATE TABLE IF NOT EXISTS routines (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT fk_routines_user
         FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    UNIQUE KEY uq_routines_user_exercise_key (user_id, exercise_key),
     INDEX idx_routines_user (user_id, archived)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

@@ -9,9 +9,27 @@ $primaryDevice = $flState['primary_device'] ?? null;
 $activeCalibration = $flState['active_calibration'] ?? null;
 $sessions = $flState['sessions'] ?? [];
 $latestCommand = $flState['latest_command'] ?? null;
+$calibrations = $flState['calibrations'] ?? [];
 
 $freshness = $primaryDevice['freshness'] ?? ['status' => 'offline', 'label' => 'Not paired'];
 $selectedRoutine = $routines[0] ?? null;
+$requestedRoutineId = isset($_GET['routine_id']) ? (int) $_GET['routine_id'] : 0;
+if ($requestedRoutineId > 0) {
+    foreach ($routines as $routine) {
+        if ((int) $routine['id'] === $requestedRoutineId) {
+            $selectedRoutine = $routine;
+            break;
+        }
+    }
+}
+$activeCalibration = null;
+foreach ($calibrations as $calibration) {
+    if ($activeParticipant && (int) $calibration['participant_id'] === (int) $activeParticipant['id']
+        && $selectedRoutine && (int) ($calibration['routine_id'] ?? 0) === (int) $selectedRoutine['id']) {
+        $activeCalibration = $calibration;
+        break;
+    }
+}
 ?>
 <div class="page-body">
 <?php if ($page === 'workout'): ?>
@@ -30,15 +48,15 @@ $selectedRoutine = $routines[0] ?? null;
                 <label class="sr-only" for="wk-routine">Routine</label>
                 <select class="select-pill" id="wk-routine">
                     <?php foreach ($routines as $r): ?>
-                        <option value="<?= (int) $r['id'] ?>">
-                            <?= e($r['name']) ?> (v<?= (int) $r['version'] ?> · <?= (int) $r['reps'] ?>×<?= (int) $r['hold_seconds'] ?>s)
+                        <option value="<?= (int) $r['id'] ?>" <?= $selectedRoutine && (int) $selectedRoutine['id'] === (int) $r['id'] ? 'selected' : '' ?>>
+                            <?= e($r['name']) ?> · <?= !empty($r['is_calibrated']) ? '✓ Calibrated' : 'Uncalibrated' ?>
                         </option>
                     <?php endforeach; ?>
                 </select>
             </div>
 
             <div class="hud-actions">
-                <button class="btn btn-primary btn-sm" id="wk-start-btn" type="button">
+                <button class="btn btn-primary btn-sm" id="wk-start-btn" type="button" <?= !$activeCalibration ? 'disabled' : '' ?>>
                     <?= icon('play', 'icon-sm') ?>
                     <span>Send &amp; Start</span>
                 </button>
@@ -73,11 +91,15 @@ $selectedRoutine = $routines[0] ?? null;
                 <?php if (!$primaryDevice): ?>
                     Pair your ESP32-CAM in <a class="text-link" href="dashboard.php?page=device">Your ring</a>, then press <strong>Send &amp; Start</strong>.
                 <?php elseif (!$activeCalibration): ?>
-                    Tip: <a class="text-link" href="dashboard.php?page=calibration">Calibrate</a> this participant for tailored squeeze and compression ranges.
+                    <strong>Calibrate this exercise before starting.</strong>
+                    <a class="text-link" id="wk-calibrate-link" href="dashboard.php?page=calibration&routine_id=<?= $selectedRoutine ? (int) $selectedRoutine['id'] : 0 ?>">Calibrate this exercise</a>
                 <?php else: ?>
                     Calibration v<?= (int) $activeCalibration['version'] ?> active · Hold timer advances only while all 3 sensors stay in range.
                 <?php endif; ?>
             </p>
+            <?php if ($selectedRoutine && !empty($selectedRoutine['posture_cue'])): ?>
+                <p class="hud-guidance" id="wk-posture-cue"><?= e($selectedRoutine['posture_cue']) ?></p>
+            <?php endif; ?>
         </div>
 
         <div class="sensor-trio">
@@ -140,6 +162,11 @@ $selectedRoutine = $routines[0] ?? null;
             </div>
 
             <div class="hud-actions">
+                <?php if ($selectedRoutine): ?>
+                    <a class="btn btn-outline btn-sm" id="rt-calibrate-btn" href="dashboard.php?page=calibration&routine_id=<?= (int) $selectedRoutine['id'] ?>">
+                        <?= icon('calibration', 'icon-sm') ?> <span><?= !empty($selectedRoutine['is_calibrated']) ? 'Recalibrate' : 'Calibrate' ?></span>
+                    </a>
+                <?php endif; ?>
                 <button class="btn btn-outline btn-sm" id="rt-new-btn" type="button">
                     <?= icon('plus', 'icon-sm') ?> <span>New</span>
                 </button>
@@ -161,8 +188,13 @@ $selectedRoutine = $routines[0] ?? null;
                 <div>
                     <h2 id="rt-title"><?= $selectedRoutine ? e($selectedRoutine['name']) : 'No routines' ?></h2>
                     <p id="rt-desc"><?= $selectedRoutine ? e($selectedRoutine['description'] ?: 'Guided stationary Pilates ring squeeze.') : '' ?></p>
+                    <p id="rt-posture-cue"><?= $selectedRoutine ? e($selectedRoutine['posture_cue'] ?: '') : '' ?></p>
                 </div>
-                <span class="badge mono-num" id="rt-version-pill">v<?= $selectedRoutine ? (int) $selectedRoutine['version'] : 1 ?></span>
+                <div>
+                    <span class="badge" id="rt-zone-badge"><?= $selectedRoutine ? e($selectedRoutine['body_zone']) : 'Hands' ?></span>
+                    <span class="badge mono-num" id="rt-calibration-badge"><?= $selectedRoutine && !empty($selectedRoutine['is_calibrated']) ? 'Calibrated' : 'Needs calibration' ?></span>
+                    <span class="badge mono-num" id="rt-version-pill">v<?= $selectedRoutine ? (int) $selectedRoutine['version'] : 1 ?></span>
+                </div>
             </div>
 
             <div class="cadence-block">
@@ -309,6 +341,14 @@ $selectedRoutine = $routines[0] ?? null;
                         </option>
                     <?php endforeach; ?>
                 </select>
+                <label class="sr-only" for="cal-routine">Exercise</label>
+                <select class="select-pill" id="cal-routine">
+                    <?php foreach ($routines as $r): ?>
+                        <option value="<?= (int) $r['id'] ?>" <?= $selectedRoutine && (int) $selectedRoutine['id'] === (int) $r['id'] ? 'selected' : '' ?>>
+                            <?= e($r['name']) ?> · <?= !empty($r['is_calibrated']) ? 'Calibrated' : 'Needs calibration' ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
             </div>
             <div class="hud-actions">
                 <span class="badge mono-num" id="cal-active-ver">
@@ -331,6 +371,9 @@ $selectedRoutine = $routines[0] ?? null;
                 <span>Save</span>
             </li>
         </ol>
+        <?php if ($selectedRoutine && !empty($selectedRoutine['posture_cue'])): ?>
+            <p class="panel-note" id="cal-posture-cue"><?= e($selectedRoutine['posture_cue']) ?></p>
+        <?php endif; ?>
 
         <div class="cal-stage">
             <div class="cal-ring-preview">

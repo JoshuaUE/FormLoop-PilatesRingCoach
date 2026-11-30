@@ -18,26 +18,84 @@ function fl_ensure_defaults(PDO $pdo, int $userId): void
 
     $rStmt = $pdo->prepare('SELECT COUNT(*) FROM routines WHERE user_id = ? AND archived = 0');
     $rStmt->execute([$userId]);
-    if ((int) $rStmt->fetchColumn() === 0) {
-        $insR = $pdo->prepare(
-            'INSERT INTO routines (user_id, name, level_label, description, reps, hold_seconds, recovery_seconds, fsr_min_pct, fsr_max_pct, tof_min_mm, tof_max_mm, tilt_max_deg, version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)'
-        );
+    $hasAnyRoutine = (int) $rStmt->fetchColumn() > 0;
+
+    $insR = $pdo->prepare(
+        'INSERT IGNORE INTO routines
+         (user_id, name, exercise_key, body_zone, posture_cue, level_label, description, reps, hold_seconds,
+          recovery_seconds, fsr_min_pct, fsr_max_pct, tof_min_mm, tof_max_mm, tilt_max_deg, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)'
+    );
+
+    if (!$hasAnyRoutine) {
         $insR->execute([
-            $userId,
-            'Beginner Gentle Hold',
-            'Beginner',
-            'Balanced squeeze and steady alignment with unhurried recovery.',
+            $userId, 'Beginner Gentle Hold', null, 'Hands', '',
+            'Beginner', 'Balanced squeeze and steady alignment with unhurried recovery.',
             5, 5, 4, 25, 85, 165, 245, 15.0,
         ]);
         $insR->execute([
-            $userId,
-            'Steady Core Hold',
-            'Intermediate',
-            'Longer isometric hold window with tighter tilt tolerance.',
+            $userId, 'Steady Core Hold', null, 'Hands', '',
+            'Intermediate', 'Longer isometric hold window with tighter tilt tolerance.',
             6, 8, 5, 35, 90, 150, 225, 10.0,
         ]);
     }
+
+    $standing = [
+        ['hands_chest_press', 'Chest-Level Palm Press', 'Hands',
+         'Stand upright, hold ring between both palms at chest height, squeeze inward.',
+         'Beginner', 5, 4, 3, 25, 85, 165, 245, 15.0],
+        ['arms_overhead_press', 'Overhead Arm Squeeze', 'Arms',
+         'Stand tall, raise ring overhead with soft elbows, press inward evenly.',
+         'Beginner', 5, 4, 4, 25, 85, 165, 245, 12.0],
+        ['arms_forearm_press', 'Forearm Isometric Press', 'Arms',
+         'Stand with elbows bent 90° at sides, squeeze ring between forearms.',
+         'Beginner', 5, 5, 4, 30, 90, 150, 245, 15.0],
+        ['thighs_standing_squeeze', 'Standing Inner-Thigh Squeeze', 'Thighs',
+         'Stand feet hip-width apart with ring placed between upper thighs, squeeze gently.',
+         'Beginner', 5, 5, 4, 20, 85, 150, 245, 15.0],
+        ['hands_side_hip_press', 'Single-Arm Side Press', 'Hands',
+         'Stand upright, press ring between one palm and outer hip/thigh.',
+         'Beginner', 5, 4, 3, 25, 85, 165, 245, 18.0],
+    ];
+    foreach ($standing as $r) {
+        $insR->execute([
+            $userId, $r[1], $r[0], $r[2], $r[3], $r[4],
+            $r[3], $r[5], $r[6], $r[7], $r[8], $r[9], $r[10], $r[11], $r[12],
+        ]);
+    }
+
+    fl_attach_default_ring($pdo, $userId);
+}
+
+function fl_attach_default_ring(PDO $pdo, int $userId): void
+{
+    $stmt = $pdo->prepare(
+        'SELECT id FROM devices
+         WHERE is_default_ring = 1
+         ORDER BY id ASC LIMIT 1'
+    );
+    $stmt->execute();
+    $deviceId = (int) ($stmt->fetchColumn() ?: 0);
+
+    if ($deviceId === 0) {
+        $uidStmt = $pdo->prepare(
+            "SELECT id FROM devices WHERE device_uid = 'esp32-cam-01' ORDER BY id ASC LIMIT 1"
+        );
+        $uidStmt->execute();
+        $deviceId = (int) ($uidStmt->fetchColumn() ?: 0);
+    }
+    if ($deviceId === 0) {
+        $first = $pdo->query('SELECT id FROM devices ORDER BY id ASC LIMIT 1');
+        $deviceId = (int) ($first !== false ? ($first->fetchColumn() ?: 0) : 0);
+    }
+    if ($deviceId === 0) {
+        return;
+    }
+
+    $pdo->prepare('UPDATE devices SET is_default_ring = 1 WHERE id = ?')->execute([$deviceId]);
+    $pdo->prepare(
+        'INSERT IGNORE INTO user_devices (user_id, device_id, is_default) VALUES (?, ?, 1)'
+    )->execute([$userId, $deviceId]);
 }
 
 /**
@@ -113,6 +171,7 @@ function fl_validate_calibration(array $input): array
 {
     $errors = [];
     $participantId = (int) ($input['participant_id'] ?? 0);
+    $routineId = (int) ($input['routine_id'] ?? 0);
     $deviceId = isset($input['device_id']) && $input['device_id'] !== '' ? (int) $input['device_id'] : null;
     $mounting = trim((string) ($input['mounting_version'] ?? 'v1'));
     $fsrRest = (int) ($input['fsr_rest_raw'] ?? -1);
@@ -124,6 +183,9 @@ function fl_validate_calibration(array $input): array
 
     if ($participantId <= 0) {
         $errors['participant_id'] = 'Select a participant first.';
+    }
+    if ($routineId <= 0) {
+        $errors['routine_id'] = 'Select an exercise first.';
     }
     if ($mounting === '' || mb_strlen($mounting) > 32) {
         $mounting = 'v1';
@@ -143,6 +205,7 @@ function fl_validate_calibration(array $input): array
         'errors' => $errors,
         'data' => [
             'participant_id' => $participantId,
+            'routine_id' => $routineId,
             'device_id' => $deviceId,
             'mounting_version' => $mounting,
             'fsr_rest_raw' => $fsrRest,
@@ -212,12 +275,14 @@ function fl_fetch_dashboard_state(PDO $pdo, int $userId, array $filters = []): a
 
     // Devices
     $dStmt = $pdo->prepare(
-        'SELECT *, TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) AS seen_age_seconds
-         FROM devices
-         WHERE user_id = ?
-         ORDER BY last_seen_at DESC, id ASC'
+        'SELECT d.*, TIMESTAMPDIFF(SECOND, d.last_seen_at, NOW()) AS seen_age_seconds
+         FROM devices d
+         LEFT JOIN user_devices ud ON ud.device_id = d.id AND ud.user_id = ?
+         WHERE d.user_id = ? OR ud.user_id = ?
+         GROUP BY d.id
+         ORDER BY d.last_seen_at DESC, d.id ASC'
     );
-    $dStmt->execute([$userId]);
+    $dStmt->execute([$userId, $userId, $userId]);
     $devices = $dStmt->fetchAll();
 
     foreach ($devices as &$dev) {
@@ -227,11 +292,20 @@ function fl_fetch_dashboard_state(PDO $pdo, int $userId, array $filters = []): a
     }
     unset($dev);
 
-    $primaryDevice = $devices[0] ?? null;
+    $primaryDevice = null;
+    foreach ($devices as $dev) {
+        if ((int) ($dev['active_user_id'] ?? 0) === $userId) {
+            $primaryDevice = $dev;
+            break;
+        }
+    }
+    if ($primaryDevice === null) {
+        $primaryDevice = $devices[0] ?? null;
+    }
 
     // Routines
     $rStmt = $pdo->prepare(
-        'SELECT id, name, level_label, description, reps, hold_seconds, recovery_seconds,
+        'SELECT id, name, exercise_key, body_zone, posture_cue, level_label, description, reps, hold_seconds, recovery_seconds,
                 fsr_min_pct, fsr_max_pct, tof_min_mm, tof_max_mm, tilt_max_deg, version, updated_at
          FROM routines
          WHERE user_id = ? AND archived = 0
@@ -239,6 +313,24 @@ function fl_fetch_dashboard_state(PDO $pdo, int $userId, array $filters = []): a
     );
     $rStmt->execute([$userId]);
     $routines = $rStmt->fetchAll();
+
+    $calibratedRoutineIds = [];
+    if ($activeParticipant !== null) {
+        $crStmt = $pdo->prepare(
+            'SELECT DISTINCT routine_id FROM calibrations
+             WHERE user_id = ? AND participant_id = ? AND routine_id IS NOT NULL AND is_active = 1'
+        );
+        $crStmt->execute([$userId, (int) $activeParticipant['id']]);
+        foreach ($crStmt->fetchAll() as $row) {
+            $calibratedRoutineIds[(int) $row['routine_id']] = true;
+        }
+    }
+    foreach ($routines as &$routine) {
+        $routineId = (int) $routine['id'];
+        $routine['is_calibrated'] = isset($calibratedRoutineIds[$routineId]);
+        $routine['calibrated_count'] = count($calibratedRoutineIds);
+    }
+    unset($routine);
 
     // Active calibrations per participant
     $cStmt = $pdo->prepare(

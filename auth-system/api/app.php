@@ -53,6 +53,21 @@ try {
                 'participant_id' => isset($_GET['participant_id']) ? (int) $_GET['participant_id'] : 0,
                 'filter_by_participant' => !empty($_GET['filter_by_participant']),
             ];
+            $ringStmt = $pdo->prepare(
+                'SELECT d.id, d.live_state FROM devices d
+                 LEFT JOIN user_devices ud ON ud.device_id = d.id AND ud.user_id = ?
+                 WHERE d.user_id = ? OR ud.user_id = ?
+                 ORDER BY d.last_seen_at DESC, d.id ASC LIMIT 1'
+            );
+            $ringStmt->execute([$userId, $userId, $userId]);
+            $ring = $ringStmt->fetch();
+            if ($ring) {
+                $liveState = (string) ($ring['live_state'] ?? 'IDLE');
+                if (!in_array($liveState, ['READY', 'HOLDING', 'CORRECTING', 'RECOVERY'], true)) {
+                    $pdo->prepare('UPDATE devices SET active_user_id = ? WHERE id = ?')
+                        ->execute([$userId, (int) $ring['id']]);
+                }
+            }
             app_json_out(200, ['ok' => true, 'data' => fl_fetch_dashboard_state($pdo, $userId, $filters)]);
         }
 
@@ -253,25 +268,38 @@ try {
             app_json_out(404, ['ok' => false, 'error' => 'Participant not found']);
         }
 
+        $rChk = $pdo->prepare('SELECT * FROM routines WHERE id = ? AND user_id = ? AND archived = 0');
+        $rChk->execute([$d['routine_id'], $userId]);
+        $calibrationRoutine = $rChk->fetch();
+        if (!$calibrationRoutine) {
+            app_json_out(404, ['ok' => false, 'error' => 'Exercise not found']);
+        }
+
         $pdo->beginTransaction();
-        $vStmt = $pdo->prepare('SELECT COALESCE(MAX(version), 0) FROM calibrations WHERE participant_id = ? AND user_id = ?');
-        $vStmt->execute([$d['participant_id'], $userId]);
+        $vStmt = $pdo->prepare(
+            'SELECT COALESCE(MAX(version), 0) FROM calibrations
+             WHERE participant_id = ? AND routine_id = ? AND user_id = ?'
+        );
+        $vStmt->execute([$d['participant_id'], $d['routine_id'], $userId]);
         $nextVer = ((int) $vStmt->fetchColumn()) + 1;
 
-        $pdo->prepare('UPDATE calibrations SET is_active = 0 WHERE participant_id = ? AND user_id = ?')
-            ->execute([$d['participant_id'], $userId]);
+        $pdo->prepare(
+            'UPDATE calibrations SET is_active = 0
+             WHERE participant_id = ? AND routine_id = ? AND user_id = ?'
+        )->execute([$d['participant_id'], $d['routine_id'], $userId]);
 
         $ins = $pdo->prepare(
             'INSERT INTO calibrations (
-                user_id, participant_id, device_id, mounting_version,
+                user_id, participant_id, device_id, routine_id, mounting_version,
                 fsr_rest_raw, fsr_comfort_raw, tof_relaxed_mm, tof_compressed_mm,
                 ref_pitch_deg, ref_roll_deg, version, is_active
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)'
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)'
         );
         $ins->execute([
             $userId,
             $d['participant_id'],
             $d['device_id'],
+            $d['routine_id'],
             $d['mounting_version'],
             $d['fsr_rest_raw'],
             $d['fsr_comfort_raw'],
@@ -283,6 +311,13 @@ try {
         ]);
         $cid = (int) $pdo->lastInsertId();
         $pdo->commit();
+
+        $tofMin = max(30, $d['tof_compressed_mm'] - 25);
+        $tofMax = min($d['tof_relaxed_mm'] - 10, $d['tof_compressed_mm'] + 25);
+        if ($tofMax > $tofMin) {
+            $pdo->prepare('UPDATE routines SET tof_min_mm = ?, tof_max_mm = ?, updated_at = NOW() WHERE id = ? AND user_id = ?')
+                ->execute([$tofMin, $tofMax, $d['routine_id'], $userId]);
+        }
 
         app_json_out(200, ['ok' => true, 'calibration_id' => $cid, 'version' => $nextVer, 'message' => "Calibration v{$nextVer} saved."]);
     }
@@ -297,18 +332,33 @@ try {
 
         $did = (int) ($body['device_id'] ?? 0);
         if ($did <= 0) {
-            $dFirst = $pdo->prepare('SELECT id FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC, id ASC LIMIT 1');
-            $dFirst->execute([$userId]);
+            $dFirst = $pdo->prepare(
+                'SELECT d.id FROM devices d
+                 LEFT JOIN user_devices ud ON ud.device_id = d.id AND ud.user_id = ?
+                 WHERE d.user_id = ? OR ud.user_id = ?
+                 ORDER BY (d.active_user_id = ?) DESC, d.last_seen_at DESC, d.id ASC LIMIT 1'
+            );
+            $dFirst->execute([$userId, $userId, $userId, $userId]);
             $did = (int) ($dFirst->fetchColumn() ?: 0);
         } else {
-            $dChk = $pdo->prepare('SELECT id FROM devices WHERE id = ? AND user_id = ?');
-            $dChk->execute([$did, $userId]);
+            $dChk = $pdo->prepare(
+                'SELECT d.id FROM devices d
+                 LEFT JOIN user_devices ud ON ud.device_id = d.id AND ud.user_id = ?
+                 WHERE d.id = ? AND (d.user_id = ? OR ud.user_id = ?)'
+            );
+            $dChk->execute([$userId, $did, $userId, $userId]);
             if (!$dChk->fetch()) {
                 $did = 0;
             }
         }
         if ($did <= 0) {
             app_json_out(422, ['ok' => false, 'error' => 'Pair your ESP32-CAM ring in "Your ring" first.']);
+        }
+        $activeCheck = $pdo->prepare('SELECT live_state FROM devices WHERE id = ?');
+        $activeCheck->execute([$did]);
+        $liveState = (string) ($activeCheck->fetchColumn() ?: 'IDLE');
+        if (!in_array($liveState, ['READY', 'HOLDING', 'CORRECTING', 'RECOVERY'], true)) {
+            $pdo->prepare('UPDATE devices SET active_user_id = ? WHERE id = ?')->execute([$userId, $did]);
         }
 
         $routineId = null;
@@ -351,9 +401,11 @@ try {
             ];
             if ($participantId !== null) {
                 $cStmt = $pdo->prepare(
-                    'SELECT * FROM calibrations WHERE participant_id = ? AND user_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1'
+                    'SELECT * FROM calibrations
+                     WHERE participant_id = ? AND routine_id = ? AND user_id = ? AND is_active = 1
+                     ORDER BY id DESC LIMIT 1'
                 );
-                $cStmt->execute([$participantId, $userId]);
+                $cStmt->execute([$participantId, $routineId, $userId]);
                 $cal = $cStmt->fetch();
                 if ($cal) {
                     $calibrationId = (int) $cal['id'];
@@ -368,6 +420,13 @@ try {
                         'ref_roll_deg' => (float) $cal['ref_roll_deg'],
                     ];
                 }
+            }
+
+            if ($cmdType === 'start_workout' && $calibrationId === null) {
+                app_json_out(422, [
+                    'ok' => false,
+                    'error' => "Calibrate '{$routine['name']}' before starting a workout.",
+                ]);
             }
 
             $payload = [

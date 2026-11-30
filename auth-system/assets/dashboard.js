@@ -295,6 +295,22 @@
                 if (imuRange) imuRange.textContent = `Limit ±${selectedRoutine.tilt_max_deg}°`;
             }
 
+            const participantId = Number(document.getElementById('wk-participant')?.value || 0);
+            const routineCalibration = (appState.calibrations || []).find((cal) =>
+                Number(cal.participant_id) === participantId &&
+                Number(cal.routine_id) === Number(selectedRoutine?.id || 0) &&
+                Number(cal.is_active) === 1
+            );
+            const workoutStartBtn = document.getElementById('wk-start-btn');
+            const workoutGuidance = document.getElementById('wk-guidance');
+            const workoutCalibrateLink = document.getElementById('wk-calibrate-link');
+            if (workoutStartBtn) workoutStartBtn.disabled = !routineCalibration;
+            if (workoutGuidance) {
+                workoutGuidance.innerHTML = routineCalibration
+                    ? `Calibration v${routineCalibration.version} active · Hold timer advances only while all 3 sensors stay in range.`
+                    : `<strong>Calibrate this exercise before starting.</strong> <a class="text-link" id="wk-calibrate-link" href="dashboard.php?page=calibration&routine_id=${selectedRoutine?.id || 0}">Calibrate this exercise</a>`;
+            }
+
             const state = (dev?.live_state || 'IDLE').toUpperCase();
             const isActive = ['READY', 'HOLDING', 'CORRECTING', 'RECOVERY'].includes(state);
             const startBtn = document.getElementById('wk-start-btn');
@@ -386,7 +402,7 @@
             );
 
             const guidanceEl = document.getElementById('wk-guidance');
-            if (guidanceEl && dev && (isActive || ['COMPLETE', 'STOPPED', 'FAULT'].includes(state))) {
+            if (guidanceEl && dev && (isActive || (routineCalibration && ['COMPLETE', 'STOPPED', 'FAULT'].includes(state)))) {
                 const msgByState = {
                     READY: 'Squeeze into target range and hold steady to start timer...',
                     HOLDING: 'In range — keep holding steady!',
@@ -490,6 +506,14 @@
             if (!r) return;
             document.getElementById('rt-title').textContent = r.name;
             document.getElementById('rt-desc').textContent = r.description || 'Guided stationary Pilates ring squeeze.';
+            document.getElementById('rt-posture-cue').textContent = r.posture_cue || '';
+            document.getElementById('rt-zone-badge').textContent = r.body_zone || 'Hands';
+            document.getElementById('rt-calibration-badge').textContent = r.is_calibrated ? 'Calibrated' : 'Needs calibration';
+            const calibrateBtn = document.getElementById('rt-calibrate-btn');
+            if (calibrateBtn) {
+                calibrateBtn.href = `dashboard.php?page=calibration&routine_id=${r.id}`;
+                calibrateBtn.querySelector('span').textContent = r.is_calibrated ? 'Recalibrate' : 'Calibrate';
+            }
             document.getElementById('rt-level-badge').textContent = r.level_label;
             document.getElementById('rt-version-pill').textContent = `v${r.version}`;
             document.getElementById('rt-cadence-hold').innerHTML = `Hold: <strong>${r.hold_seconds}s</strong>`;
@@ -604,6 +628,12 @@
 
     /* Calibration 3-step wizard ------------------------------------------ */
     if (page === 'calibration') {
+        const calRoutine = document.getElementById('cal-routine');
+        calRoutine?.addEventListener('change', () => {
+            const participantId = Number(document.getElementById('cal-participant')?.value || 0);
+            const routineId = Number(calRoutine.value || 0);
+            window.location.href = `dashboard.php?page=calibration&routine_id=${routineId}&participant_id=${participantId}`;
+        });
         const steps = Array.from(document.querySelectorAll('[data-cal-step]'));
         const panes = [1, 2, 3].map((n) => document.getElementById(`cal-pane-${n}`));
         const goStep = (n) => {
@@ -682,6 +712,7 @@
             try {
                 const res = await apiPost('save_calibration', {
                     participant_id: Number(document.getElementById('cal-participant')?.value || 0),
+                    routine_id: Number(document.getElementById('cal-routine')?.value || 0),
                     device_id: appState.primary_device ? Number(appState.primary_device.id) : null,
                     mounting_version: document.getElementById('cal-in-mount').value.trim() || 'v1',
                     fsr_rest_raw: Number(document.getElementById('cal-in-rest').value),
@@ -693,6 +724,21 @@
                 });
                 showToast(res.message);
                 document.getElementById('cal-active-ver').textContent = `Active v${res.version}`;
+                const routineId = Number(document.getElementById('cal-routine')?.value || 0);
+                const calOpt = document.querySelector(`#cal-routine option[value="${routineId}"]`);
+                if (calOpt) {
+                    const baseName = calOpt.textContent.split('·')[0].trim();
+                    calOpt.textContent = `${baseName} · Calibrated`;
+                }
+                let practice = document.getElementById('cal-practice-link');
+                if (!practice) {
+                    practice = document.createElement('a');
+                    practice.id = 'cal-practice-link';
+                    practice.className = 'btn btn-outline btn-sm';
+                    document.querySelector('.calibration-view .hud-actions')?.appendChild(practice);
+                }
+                practice.href = `dashboard.php?page=workout&routine_id=${routineId}`;
+                practice.textContent = 'Practice this exercise →';
             } catch (err) {
                 showToast(err.message, true);
             }

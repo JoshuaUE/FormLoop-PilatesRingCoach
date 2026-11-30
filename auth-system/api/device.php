@@ -64,7 +64,8 @@ try {
     }
 
     $deviceId = (int) $device['id'];
-    $userId = (int) $device['user_id'];
+    $targetUserId = (int) ($device['active_user_id'] ?: $device['user_id']);
+    $userId = $targetUserId;
 
     if ($action === 'heartbeat') {
         $allowedStates = ['IDLE', 'READY', 'HOLDING', 'CORRECTING', 'RECOVERY', 'COMPLETE', 'STOPPED', 'FAULT'];
@@ -139,11 +140,11 @@ try {
         $cmdStmt = $pdo->prepare(
             "SELECT id, command_type, payload_json, routine_id, routine_version, calibration_id, participant_id
              FROM device_commands
-             WHERE device_id = ? AND status = 'pending'
+             WHERE device_id = ? AND user_id = ? AND status = 'pending'
              ORDER BY id ASC
              LIMIT 5"
         );
-        $cmdStmt->execute([$deviceId]);
+        $cmdStmt->execute([$deviceId, $targetUserId]);
         $commands = [];
         foreach ($cmdStmt->fetchAll() as $row) {
             $commands[] = [
@@ -173,8 +174,8 @@ try {
             device_json_out(400, ['ok' => false, 'error' => 'Missing command_id']);
         }
 
-        $cmdCheck = $pdo->prepare('SELECT * FROM device_commands WHERE id = ? AND device_id = ?');
-        $cmdCheck->execute([$cmdId, $deviceId]);
+        $cmdCheck = $pdo->prepare('SELECT * FROM device_commands WHERE id = ? AND device_id = ? AND user_id = ?');
+        $cmdCheck->execute([$cmdId, $deviceId, $targetUserId]);
         $cmd = $cmdCheck->fetch();
         if (!$cmd) {
             device_json_out(404, ['ok' => false, 'error' => 'Command not found']);
