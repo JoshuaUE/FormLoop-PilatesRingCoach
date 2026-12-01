@@ -84,7 +84,7 @@
     --topbar-h: 64px;
     --bottom-nav-h: 64px;
     --sidebar-w: 240px;
-    --content-max: 1200px;
+    --content-max: 1400px;
     --dur: 180ms;
     --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
 }
