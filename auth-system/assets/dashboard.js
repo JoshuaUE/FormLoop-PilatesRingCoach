@@ -340,6 +340,114 @@
     };
     const eventLabel = (t) => EVENT_LABELS[t] || String(t).replace(/_/g, ' ');
 
+    /* Sound cues --------------------------------------------------------- */
+    // Plays a sound wherever the ring's vibration motor would buzz, with the same
+    // on/off timings as MotorHaptics.PATTERNS in the firmware (sensors.py).
+    // Generated with Web Audio (no files). Browsers only allow audio after a user
+    // gesture, so the AudioContext is created/resumed on the first tap or key press.
+    const soundCues = (() => {
+        const PATTERNS = {
+            start:       { hz: [660],             steps: [[1, 300]] },
+            rep_done:    { hz: [880, 880],        steps: [[1, 220], [0, 120], [1, 220]] },
+            complete:    { hz: [523, 659, 784],   steps: [[1, 250], [0, 120], [1, 250], [0, 120], [1, 450]] },
+            squeeze:     { hz: [330],             steps: [[1, 320]] },
+            compression: { hz: [392, 392],        steps: [[1, 280], [0, 140], [1, 280]] },
+            tilt:        { hz: [294],             steps: [[1, 600]] },
+            test_all:    { hz: [660, 660],        steps: [[1, 350], [0, 180], [1, 500]] },
+            probe:       { hz: [440],             steps: [[1, 1000]] },
+        };
+        const KEY = 'fl-sound-cues';
+        let ctx = null;
+        let enabled = localStorage.getItem(KEY) !== 'off';
+
+        const unlock = () => {
+            try {
+                if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+                if (ctx.state === 'suspended') ctx.resume();
+            } catch (_) { /* no Web Audio: stay silent */ }
+        };
+        ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, unlock, { passive: true }));
+
+        const play = (name) => {
+            const pat = PATTERNS[name];
+            if (!enabled || !pat) return;
+            unlock();
+            if (!ctx || ctx.state !== 'running') return;
+            let t = ctx.currentTime + 0.02;
+            let tone = 0;
+            for (const [on, ms] of pat.steps) {
+                const dur = ms / 1000;
+                if (on) {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.value = pat.hz[Math.min(tone, pat.hz.length - 1)];
+                    // short fade in/out so tones don't click
+                    gain.gain.setValueAtTime(0.0001, t);
+                    gain.gain.exponentialRampToValueAtTime(0.22, t + 0.015);
+                    gain.gain.setValueAtTime(0.22, t + Math.max(0.02, dur - 0.03));
+                    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+                    osc.connect(gain).connect(ctx.destination);
+                    osc.start(t);
+                    osc.stop(t + dur + 0.02);
+                    tone += 1;
+                }
+                t += dur;
+            }
+        };
+
+        const setEnabled = (on) => {
+            enabled = on;
+            if (on) localStorage.removeItem(KEY); else localStorage.setItem(KEY, 'off');
+            const btn = document.getElementById('wk-sound-btn');
+            if (btn) {
+                btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+                btn.title = on ? 'Sound cues on: tap to mute' : 'Sound cues off: tap to turn on';
+                btn.querySelector('.wk-sound-on')?.toggleAttribute('hidden', !on);
+                btn.querySelector('.wk-sound-off')?.toggleAttribute('hidden', on);
+            }
+        };
+
+        // Detect the moments the firmware triggers the motor, from the polled live state.
+        const ACTIVE = ['READY', 'HOLDING', 'CORRECTING', 'RECOVERY'];
+        const CUE_COOLDOWN_MS = 1800;            // firmware CUE_COOLDOWN_MS
+        let prev = null;
+        let lastCueAt = 0;
+        const pickCue = (dev) => {
+            const cue = String(dev?.live_cue || '');
+            if (['squeeze', 'compression', 'tilt'].includes(cue)) return cue;
+            const causes = dev?.live_causes || [];
+            return ['squeeze', 'compression', 'tilt'].find((c) => causes.includes(c)) || null;
+        };
+        const onLive = (dev) => {
+            if (!dev) { prev = null; return; }
+            const state = String(dev.live_state || 'IDLE').toUpperCase();
+            const rep = Number(dev.live_rep || 0);
+            const now = Date.now();
+            if (prev) {   // never play on the first poll after page load
+                if (state === 'COMPLETE' && prev.state !== 'COMPLETE') {
+                    play('complete');
+                } else if (ACTIVE.includes(state) && !ACTIVE.includes(prev.state)) {
+                    play('start');
+                } else if (state === 'RECOVERY' && prev.state !== 'RECOVERY') {
+                    play('rep_done');
+                } else if (ACTIVE.includes(state) && rep > prev.rep && prev.state !== 'RECOVERY') {
+                    play('rep_done');   // RECOVERY was shorter than one poll
+                }
+                if (state === 'CORRECTING') {
+                    const cue = pickCue(dev);
+                    if (cue && (prev.state !== 'CORRECTING' || now - lastCueAt >= CUE_COOLDOWN_MS)) {
+                        play(cue);
+                        lastCueAt = now;
+                    }
+                }
+            }
+            prev = { state, rep };
+        };
+
+        return { play, onLive, setEnabled, isEnabled: () => enabled };
+    })();
+
     const renderLiveTelemetry = () => {
         const dev = appState.primary_device;
         const freshness = dev?.freshness || { status: 'offline', label: 'Not paired' };
@@ -552,6 +660,8 @@
             if (dAck) dAck.textContent = dev.ack_routine_id ? `#${dev.ack_routine_id} v${dev.ack_routine_version}` : 'None yet';
             if (dFw) dFw.textContent = dev.firmware_version || '1.0.0';
         }
+
+        if (page === 'workout') soundCues.onLive(dev);
     };
 
     /* Workout actions ---------------------------------------------------- */
@@ -562,6 +672,17 @@
         const partSel = document.getElementById('wk-participant');
 
         routineSel?.addEventListener('change', renderLiveTelemetry);
+
+        const soundBtn = document.getElementById('wk-sound-btn');
+        if (soundBtn) {
+            soundCues.setEnabled(soundCues.isEnabled());
+            soundBtn.addEventListener('click', () => {
+                const on = !soundCues.isEnabled();
+                soundCues.setEnabled(on);
+                if (on) soundCues.play('start');   // confirms sound works on this device
+                showToast(on ? 'Sound cues on.' : 'Sound cues muted.');
+            });
+        }
 
         startBtn?.addEventListener('click', async () => {
             try {
@@ -1051,6 +1172,7 @@
 
         document.getElementById('dev-motor-btn')?.addEventListener('click', async () => {
             try {
+                soundCues.play('test_all');   // hear the pattern on this device too
                 const res = await apiPost('queue_command', { command_type: 'test_motor' });
                 showToast(res.message);
             } catch (err) {
@@ -1060,6 +1182,7 @@
 
         document.getElementById('dev-motor-probe-btn')?.addEventListener('click', async () => {
             try {
+                soundCues.play('probe');   // hear the pattern on this device too
                 const res = await apiPost('queue_command', { command_type: 'motor_probe' });
                 showToast(res.message);
             } catch (err) {

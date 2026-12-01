@@ -55,6 +55,11 @@ foreach ($calibrations as $calibration) {
             <button class="btn btn-outline wk-start" id="wk-stop-btn" type="button" hidden>
                 <?= icon('stop', 'icon-sm') ?><span>Stop</span>
             </button>
+            <button class="icon-btn wk-sound-btn" id="wk-sound-btn" type="button" aria-pressed="true"
+                    aria-label="Sound cues" title="Sound cues: play a sound wherever the ring would vibrate">
+                <span class="wk-sound-on"><?= icon('volume', 'icon-sm') ?></span>
+                <span class="wk-sound-off" hidden><?= icon('volume-off', 'icon-sm') ?></span>
+            </button>
         </div>
 
         <div class="panel wk-hero hud-hero">
