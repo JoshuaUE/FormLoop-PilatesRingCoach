@@ -190,6 +190,21 @@ function ensure_formloop_schema(PDO $pdo): void
             INDEX idx_session_events_session (session_id, seq)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
+        "CREATE TABLE IF NOT EXISTS device_health_events (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            device_id INT NOT NULL,
+            kind VARCHAR(16) NOT NULL,
+            likely VARCHAR(32) NULL,
+            uptime_s INT NULL,
+            rssi SMALLINT NULL,
+            mem_free INT NULL,
+            firmware_version VARCHAR(32) NULL,
+            detail_json VARCHAR(500) NOT NULL DEFAULT '{}',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT fk_dhe_device FOREIGN KEY (device_id) REFERENCES devices (id) ON DELETE CASCADE,
+            INDEX idx_dhe_device_time (device_id, created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
         "CREATE TABLE IF NOT EXISTS user_devices (
             id INT AUTO_INCREMENT PRIMARY KEY,
             user_id INT NOT NULL,

@@ -136,6 +136,38 @@ try {
             $deviceId,
         ]);
 
+        // Ring health telemetry (boots / reset causes, Wi-Fi drops, server failovers).
+        // Best effort: a problem here must never fail the heartbeat itself.
+        $health = is_array($input['health'] ?? null) ? array_slice(array_values($input['health']), 0, 8) : [];
+        if ($health) {
+            try {
+                $hIns = $pdo->prepare(
+                    'INSERT INTO device_health_events
+                        (device_id, kind, likely, uptime_s, rssi, mem_free, firmware_version, detail_json)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+                );
+                foreach ($health as $ev) {
+                    if (!is_array($ev)) {
+                        continue;
+                    }
+                    $kind = preg_replace('/[^a-z_]/', '', strtolower((string) ($ev['k'] ?? 'unknown'))) ?: 'unknown';
+                    $detail = json_encode($ev, JSON_UNESCAPED_SLASHES) ?: '{}';
+                    $hIns->execute([
+                        $deviceId,
+                        substr($kind, 0, 16),
+                        isset($ev['likely']) ? substr((string) $ev['likely'], 0, 32) : null,
+                        isset($ev['up_s']) ? max(0, (int) $ev['up_s']) : (isset($input['up_s']) ? max(0, (int) $input['up_s']) : null),
+                        isset($ev['rssi']) ? (int) $ev['rssi'] : (isset($input['rssi']) ? (int) $input['rssi'] : null),
+                        isset($input['mem']) ? max(0, (int) $input['mem']) : null,
+                        substr((string) ($input['firmware_version'] ?? ''), 0, 32),
+                        substr($detail, 0, 500),
+                    ]);
+                }
+            } catch (Throwable $e) {
+                error_log('FormLoop device_health_events: ' . $e->getMessage());
+            }
+        }
+
         // Fetch pending commands
         $cmdStmt = $pdo->prepare(
             "SELECT id, command_type, payload_json, routine_id, routine_version, calibration_id, participant_id
